@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"xo/src/attestation"
 	"xo/src/attestation/compliance"
@@ -49,6 +50,7 @@ func init() {
 	rootCmd.AddCommand(attestationCmd)
 	attestationCmd.PersistentFlags().StringP("step", "s", os.Getenv("MASSDRIVER_STEP_PATH"), "Bundle step the attestation is about (defaults to MASSDRIVER_STEP_PATH)")
 	attestationCmd.PersistentFlags().StringP("output", "o", "", "Write the statement to this file instead of pushing it")
+	attestationCmd.PersistentFlags().Duration("timeout", 30*time.Second, "Time allowed for talking to Massdriver")
 
 	attestationCmd.AddCommand(attestationInventoryCmd)
 	attestationInventoryCmd.Flags().StringP("tool", "t", "", "IaC tool: opentofu, terraform, helm, or bicep")
@@ -137,14 +139,26 @@ func runAttestationCompliance(cmd *cobra.Command, args []string) error {
 }
 
 // attest builds a statement about the step and pushes it, or writes it to
-// --output.
+// --output. Failing to reach Massdriver, or Massdriver rejecting the
+// attestation, only logs a warning: a Massdriver that predates attestations
+// must not fail the deployment.
 func attest(ctx context.Context, cmd *cobra.Command, predicateType string, predicate any) error {
 	step, _ := cmd.Flags().GetString("step")
 	output, _ := cmd.Flags().GetString("output")
+	timeout, _ := cmd.Flags().GetDuration("timeout")
 	if step == "" {
 		return errors.New("a step is required: set --step or MASSDRIVER_STEP_PATH")
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := publish(ctx, step, output, predicateType, predicate); err != nil {
+		log.Warn().Err(err).Msgf("skipping %s attestation for step %s", predicateType, step)
+	}
+	return nil
+}
+
+func publish(ctx context.Context, step, output, predicateType string, predicate any) error {
 	publisher, err := attestation.NewPublisher()
 	if err != nil {
 		return err

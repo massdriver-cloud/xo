@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -23,6 +24,9 @@ type fakeRegistry struct {
 	subject   []byte
 	blobs     map[string][]byte
 	manifests map[string][]byte
+	// status, when set, answers every request, and pushStatus every push.
+	status     int
+	pushStatus int
 }
 
 func (f *fakeRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -30,6 +34,10 @@ func (f *fakeRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	p := strings.TrimPrefix(r.URL.Path, "/v2/")
 	switch {
+	case f.status != 0:
+		w.WriteHeader(f.status)
+	case f.pushStatus != 0 && r.Method != http.MethodGet && r.Method != http.MethodHead:
+		w.WriteHeader(f.pushStatus)
 	case strings.HasSuffix(p, "/manifests/latest"):
 		w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
 		w.Header().Set("Docker-Content-Digest", digest.FromBytes(f.subject).String())
@@ -78,6 +86,7 @@ func setupAttestation(t *testing.T) *fakeRegistry {
 		t.Setenv(k, v)
 	}
 	t.Setenv("HOME", t.TempDir())
+	require.NoError(t, attestationCmd.PersistentFlags().Set("timeout", "30s"))
 	return reg
 }
 
@@ -153,4 +162,55 @@ func TestAttestation_RequiresStep(t *testing.T) {
 	sarif := writeTempFile(t, `{"version":"2.1.0","runs":[{}]}`)
 	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "", "--output", "", "--sarif", sarif})
 	require.ErrorContains(t, rootCmd.Execute(), "a step is required")
+}
+
+func TestAttestation_PublishFailureWarns(t *testing.T) {
+	sarif := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"checkov"}},"results":[]}]}`
+	for name, tc := range map[string]struct{ status, pushStatus int }{
+		"no attestation repos": {status: http.StatusNotFound},
+		"unauthorized":         {status: http.StatusUnauthorized},
+		"push rejected":        {pushStatus: http.StatusBadRequest},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reg := setupAttestation(t)
+			reg.status, reg.pushStatus = tc.status, tc.pushStatus
+
+			rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", "", "--sarif", writeTempFile(t, sarif)})
+			require.NoError(t, rootCmd.Execute())
+			require.Empty(t, reg.manifests)
+		})
+	}
+}
+
+func TestAttestation_OutputWithoutSubjectWarns(t *testing.T) {
+	reg := setupAttestation(t)
+	reg.status = http.StatusNotFound
+	out := t.TempDir() + "/compliance.json"
+	sarif := writeTempFile(t, `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"checkov"}},"results":[]}]}`)
+
+	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", out, "--sarif", sarif})
+	require.NoError(t, rootCmd.Execute())
+	require.NoFileExists(t, out)
+}
+
+func TestAttestation_PublishTimeoutWarns(t *testing.T) {
+	setupAttestation(t)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	t.Setenv("MASSDRIVER_URL", srv.URL)
+
+	sarif := writeTempFile(t, `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"checkov"}},"results":[]}]}`)
+	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", "", "--timeout", "100ms", "--sarif", sarif})
+	start := time.Now()
+	require.NoError(t, rootCmd.Execute())
+	require.Less(t, time.Since(start), 5*time.Second)
+}
+
+func TestAttestation_BadReportFails(t *testing.T) {
+	setupAttestation(t)
+	sarif := writeTempFile(t, `{"version":"1.0.0","runs":[]}`)
+	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", "", "--sarif", sarif})
+	require.Error(t, rootCmd.Execute())
 }
