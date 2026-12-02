@@ -1,0 +1,156 @@
+package cmd
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/opencontainers/go-digest"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/stretchr/testify/require"
+)
+
+// fakeRegistry serves a step manifest at `latest` and records pushed blobs
+// and manifests.
+type fakeRegistry struct {
+	mu        sync.Mutex
+	subject   []byte
+	blobs     map[string][]byte
+	manifests map[string][]byte
+}
+
+func (f *fakeRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := strings.TrimPrefix(r.URL.Path, "/v2/")
+	switch {
+	case strings.HasSuffix(p, "/manifests/latest"):
+		w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+		w.Header().Set("Docker-Content-Digest", digest.FromBytes(f.subject).String())
+		w.Header().Set("Content-Length", strconv.Itoa(len(f.subject)))
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(f.subject)
+		}
+	case strings.Contains(p, "/blobs/uploads/") && r.Method == http.MethodPost:
+		w.Header().Set("Location", r.URL.Path+"session")
+		w.WriteHeader(http.StatusAccepted)
+	case strings.Contains(p, "/blobs/uploads/") && r.Method == http.MethodPut:
+		body, _ := io.ReadAll(r.Body)
+		f.blobs[r.URL.Query().Get("digest")] = body
+		w.WriteHeader(http.StatusCreated)
+	case strings.Contains(p, "/manifests/") && r.Method == http.MethodPut:
+		body, _ := io.ReadAll(r.Body)
+		repo, ref, _ := strings.Cut(p, "/manifests/")
+		f.manifests[repo+"@"+ref] = body
+		w.Header().Set("Docker-Content-Digest", digest.FromBytes(body).String())
+		w.WriteHeader(http.StatusCreated)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func setupAttestation(t *testing.T) *fakeRegistry {
+	t.Helper()
+	reg := &fakeRegistry{
+		subject:   []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json"}`),
+		blobs:     map[string][]byte{},
+		manifests: map[string][]byte{},
+	}
+	srv := httptest.NewServer(reg)
+	t.Cleanup(srv.Close)
+	for k, v := range map[string]string{
+		"MASSDRIVER_URL":               srv.URL,
+		"MASSDRIVER_ORGANIZATION_ID":   "acme",
+		"MASSDRIVER_DEPLOYMENT_ID":     "7f3c9a2e-5b1d-4c8e-9a0f-2d6e8b4c1a37",
+		"MASSDRIVER_TOKEN":             "token",
+		"MASSDRIVER_BUNDLE_NAME":       "aws-rds",
+		"MASSDRIVER_BUNDLE_VERSION":    "1.4.0",
+		"MASSDRIVER_DEPLOYMENT_ACTION": "provision",
+		"MASSDRIVER_INSTANCE_ID":       "ecomm-prod-database",
+		"MASSDRIVER_API_KEY":           "",
+	} {
+		t.Setenv(k, v)
+	}
+	t.Setenv("HOME", t.TempDir())
+	return reg
+}
+
+// pushedStatement returns the one statement pushed to the step repo, checking
+// that its manifest is a referrer of the step manifest.
+func pushedStatement(t *testing.T, reg *fakeRegistry, step string) map[string]any {
+	t.Helper()
+	require.Len(t, reg.manifests, 1)
+	for ref, raw := range reg.manifests {
+		require.True(t, strings.HasPrefix(ref, "acme/7f3c9a2e-5b1d-4c8e-9a0f-2d6e8b4c1a37/"+step+"@sha256:"), ref)
+		var m ocispec.Manifest
+		require.NoError(t, json.Unmarshal(raw, &m))
+		require.Equal(t, digest.FromBytes(reg.subject), m.Subject.Digest)
+		require.Len(t, m.Layers, 1)
+		var stmt map[string]any
+		require.NoError(t, json.Unmarshal(reg.blobs[m.Layers[0].Digest.String()], &stmt))
+		return stmt
+	}
+	return nil
+}
+
+func TestAttestationInventory(t *testing.T) {
+	reg := setupAttestation(t)
+	show := writeTempFile(t, `{"values":{"root_module":{"resources":[{"mode":"managed","type":"aws_s3_bucket","name":"logs","values":{"id":"logs","arn":"arn:aws:s3:::logs"}}]}}}`)
+	state := writeTempFile(t, `{"version":4}`)
+
+	rootCmd.SetArgs([]string{"attestation", "inventory", "--step", "src", "--output", "", "--tool", "opentofu", "--tool-version", "1.10.6", "--input", show, "--source", state})
+	require.NoError(t, rootCmd.Execute())
+
+	stmt := pushedStatement(t, reg, "src")
+	require.Equal(t, "https://in-toto.io/Statement/v1", stmt["_type"])
+	require.Equal(t, "https://massdriver.cloud/attestations/inventory/v1", stmt["predicateType"])
+	subject := stmt["subject"].([]any)[0].(map[string]any)
+	require.Equal(t, "acme/7f3c9a2e-5b1d-4c8e-9a0f-2d6e8b4c1a37/src", subject["name"])
+	require.Equal(t, map[string]any{"sha256": strings.TrimPrefix(digest.FromBytes(reg.subject).String(), "sha256:")}, subject["digest"])
+
+	predicate := stmt["predicate"].(map[string]any)
+	require.Equal(t, "opentofu", predicate["tool"])
+	require.Equal(t, "1.10.6", predicate["tool_version"])
+	require.Equal(t, []any{map[string]any{"type": "aws_s3_bucket", "name": "logs", "id": "arn:aws:s3:::logs"}}, predicate["resources"])
+	source := predicate["source"].(map[string]any)
+	require.Equal(t, map[string]any{"sha256": strings.TrimPrefix(digest.FromString(`{"version":4}`).String(), "sha256:")}, source["digest"])
+	require.NotContains(t, source, "content")
+}
+
+func TestAttestationCompliance_Output(t *testing.T) {
+	reg := setupAttestation(t)
+	report := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"checkov","version":"3.2.0"}},"results":[{"ruleId":"CKV_AWS_157","level":"error"}]}]}`
+	sarif := writeTempFile(t, report)
+	out := t.TempDir() + "/compliance.json"
+
+	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", out, "--sarif", sarif})
+	require.NoError(t, rootCmd.Execute())
+	require.Empty(t, reg.manifests, "--output must not push")
+
+	raw, err := os.ReadFile(out)
+	require.NoError(t, err)
+	var stmt struct {
+		PredicateType string `json:"predicateType"`
+		Predicate     struct {
+			Summary map[string]any  `json:"summary"`
+			Results json.RawMessage `json:"results"`
+		} `json:"predicate"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &stmt))
+	require.Equal(t, "https://massdriver.cloud/attestations/compliance/v1", stmt.PredicateType)
+	require.Equal(t, float64(1), stmt.Predicate.Summary["failed"])
+	require.JSONEq(t, report, string(stmt.Predicate.Results))
+}
+
+func TestAttestation_RequiresStep(t *testing.T) {
+	setupAttestation(t)
+	sarif := writeTempFile(t, `{"version":"2.1.0","runs":[{}]}`)
+	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "", "--output", "", "--sarif", sarif})
+	require.ErrorContains(t, rootCmd.Execute(), "a step is required")
+}
