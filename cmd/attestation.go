@@ -36,7 +36,11 @@ them as a CycloneDX bill of materials.
 
 For helm, --objects is the release's objects as the cluster holds them, for
 example the output of 'kubectl get -f <manifest> -o json', so each object is
-identified by its uid.`,
+identified by its uid.
+
+For bicep, --snapshot is the output of 'bicep snapshot' for the template and
+parameters the stack was deployed with, so each resource's configuration is
+hashed.`,
 	RunE: runAttestationInventory,
 }
 
@@ -68,6 +72,7 @@ func init() {
 	attestationInventoryCmd.Flags().String("tool-version", "", "Version of the IaC tool")
 	attestationInventoryCmd.Flags().StringP("input", "i", "", "File with the tool's output")
 	attestationInventoryCmd.Flags().String("objects", "", "File with the Helm release's objects as the cluster holds them")
+	attestationInventoryCmd.Flags().String("snapshot", "", "File with the bicep snapshot of the stack's template and parameters")
 	attestationInventoryCmd.Flags().StringP("namespace", "n", "", "Namespace of Helm objects whose manifest sets none")
 	_ = attestationInventoryCmd.MarkFlagRequired("tool")
 	_ = attestationInventoryCmd.MarkFlagRequired("input")
@@ -87,6 +92,7 @@ func runAttestationInventory(cmd *cobra.Command, args []string) error {
 	toolVersion, _ := cmd.Flags().GetString("tool-version")
 	inputPath, _ := cmd.Flags().GetString("input")
 	objectsPath, _ := cmd.Flags().GetString("objects")
+	snapshotPath, _ := cmd.Flags().GetString("snapshot")
 	namespace, _ := cmd.Flags().GetString("namespace")
 
 	input, err := os.ReadFile(inputPath)
@@ -107,7 +113,13 @@ func runAttestationInventory(cmd *cobra.Command, args []string) error {
 		}
 		components, err = inventory.FromHelmManifest(input, objects, namespace)
 	case "bicep":
-		components, err = inventory.FromAzureStack(input)
+		var snapshot []byte
+		if snapshotPath != "" {
+			if snapshot, err = os.ReadFile(snapshotPath); err != nil {
+				return telemetry.LogError(span, err, "failed to read bicep snapshot")
+			}
+		}
+		components, err = inventory.FromAzureStack(input, snapshot)
 	default:
 		err = fmt.Errorf("unsupported tool %q: use opentofu, terraform, helm, or bicep", tool)
 	}

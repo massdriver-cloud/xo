@@ -177,7 +177,7 @@ func TestFromHelmManifest_NoLiveObjects(t *testing.T) {
 }
 
 func TestFromAzureStack(t *testing.T) {
-	got, err := inventory.FromAzureStack(read(t, "az-stack.json"))
+	got, err := inventory.FromAzureStack(read(t, "az-stack.json"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,12 +197,39 @@ func TestFromAzureStack_NestedAndDetached(t *testing.T) {
 		{"id":"/subscriptions/s/resourceGroups/g/providers/Microsoft.Sql/servers/srv/databases/db","status":"managed"},
 		{"id":"/subscriptions/s/resourceGroups/g/providers/Microsoft.Storage/storageAccounts/old","status":"detached"}
 	]}`
-	got, err := inventory.FromAzureStack([]byte(stack))
+	got, err := inventory.FromAzureStack([]byte(stack), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 1 || got[0].Name != "srv/db" || got[0].Properties[0].Value != "Microsoft.Sql/servers/databases" {
 		t.Errorf("got %+v, want only the managed database", got)
+	}
+}
+
+func TestFromAzureStack_Snapshot(t *testing.T) {
+	got, err := inventory.FromAzureStack(read(t, "az-stack.json"), read(t, "bicep-snapshot.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := sha256Of(`{"apiVersion":"2021-04-01","id":"/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/azure-staging-xxxx/providers/Microsoft.Storage/storageAccounts/azurestagingxxxx",` +
+		`"kind":"StorageV2","location":"eastus","name":"azurestagingxxxx","sku":{"name":"PREMIUM_LRS"},` +
+		`"tags":{"managed-by":"massdriver","md-bundle":"azure-storage-account-bicep@0.0.0","md-component":"xxx","md-environment":"staging","md-instance":"azure-staging-xxx","md-project":"azure","md-repo":"azure-storage-account-bicep"},` +
+		`"type":"Microsoft.Storage/storageAccounts"}`)
+	if len(got) != 1 || !reflect.DeepEqual(got[0].Hashes, want) {
+		t.Errorf("got %+v, want one component with hash %+v", got, want)
+	}
+}
+
+func TestFromAzureStack_SnapshotMatchesAnyCase(t *testing.T) {
+	stack := `{"resources":[{"id":"/subscriptions/s/resourceGroups/G/providers/Microsoft.Storage/storageAccounts/a","status":"managed"},` +
+		`{"id":"/subscriptions/s/resourceGroups/g/providers/Microsoft.Storage/storageAccounts/b","status":"managed"}]}`
+	snapshot := `{"predictedResources":[{"id":"/subscriptions/s/resourceGroups/g/providers/Microsoft.Storage/storageAccounts/A","kind":"StorageV2"}]}`
+	got, err := inventory.FromAzureStack([]byte(stack), []byte(snapshot))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got[0].Hashes) != 1 || got[1].Hashes != nil {
+		t.Errorf("got %+v, want a hash on a only", got)
 	}
 }
 
