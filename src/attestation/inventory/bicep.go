@@ -6,11 +6,12 @@ import (
 	"strings"
 )
 
-// FromAzureStack reads the managed resources in `az stack ... show -o json`
-// output. The type is the Azure resource type, for example
-// "Microsoft.Sql/servers/databases", the name is the resource name, for
-// example "server/db", and the ID is the full resource ID.
-func FromAzureStack(data []byte) ([]Resource, error) {
+// FromAzureStack reads the managed resources in `az stack <scope> create` or
+// `az stack <scope> show` output, one component per resource. The bom-ref is
+// the Azure resource ID, the name is the resource name, for example
+// "srv/db", and the type, for example "Microsoft.Sql/servers/databases", is a
+// property. The output holds no resource configuration, so there is no hash.
+func FromAzureStack(data []byte) ([]Component, error) {
 	var stack struct {
 		Resources  []stackResource `json:"resources"`
 		Properties struct {
@@ -24,15 +25,20 @@ func FromAzureStack(data []byte) ([]Resource, error) {
 	if len(entries) == 0 {
 		entries = stack.Properties.Resources
 	}
-	resources := []Resource{}
+	components := []Component{}
 	for _, e := range entries {
 		if e.ID == "" || (e.Status != "" && !strings.EqualFold(e.Status, "managed")) {
 			continue
 		}
 		resourceType, name := azureTypeAndName(e.ID)
-		resources = append(resources, Resource{Type: resourceType, Name: name, ID: e.ID})
+		components = append(components, Component{
+			Type:       TypePlatform,
+			BOMRef:     e.ID,
+			Name:       name,
+			Properties: properties(PropType, resourceType),
+		})
 	}
-	return resources, nil
+	return components, nil
 }
 
 type stackResource struct {

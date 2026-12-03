@@ -1,8 +1,9 @@
 // Package compliance builds the compliance predicate: a scanner's SARIF
-// report of one step's plan, carried as the scanner wrote it, with a summary.
+// report of one step, pruned to the fields Massdriver shows, with a summary.
 package compliance
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,8 +16,8 @@ const PredicateType = "https://massdriver.cloud/attestations/compliance/v1"
 type Predicate struct {
 	Scanners []Scanner `json:"scanners"`
 	Summary  Summary   `json:"summary"`
-	// Results is the SARIF 2.1.0 report, unchanged.
-	Results json.RawMessage `json:"results"`
+	// Results is the SARIF 2.1.0 report, pruned by [Prune].
+	Results Log `json:"results"`
 }
 
 // Scanner is the tool of one SARIF run.
@@ -25,7 +26,7 @@ type Scanner struct {
 	Version string `json:"version,omitempty"`
 }
 
-// Summary counts the report's results.
+// Summary counts the report's results by [Outcome].
 type Summary struct {
 	Passed  int `json:"passed"`
 	Failed  int `json:"failed"`
@@ -41,36 +42,18 @@ type Level struct {
 	Note    int `json:"note"`
 }
 
-type sarifLog struct {
-	Version string     `json:"version"`
-	Runs    []sarifRun `json:"runs"`
-}
+// Outcome is how a result counts in the [Summary].
+type Outcome string
 
-type sarifRun struct {
-	Tool struct {
-		Driver struct {
-			Name            string `json:"name"`
-			Version         string `json:"version"`
-			SemanticVersion string `json:"semanticVersion"`
-		} `json:"driver"`
-	} `json:"tool"`
-	Results []sarifResult `json:"results"`
-}
+// Outcomes of a result.
+const (
+	Failed  Outcome = "failed"
+	Passed  Outcome = "passed"
+	Skipped Outcome = "skipped"
+)
 
-type sarifResult struct {
-	Kind         string `json:"kind"`
-	Level        string `json:"level"`
-	Suppressions []struct {
-		Status string `json:"status"`
-	} `json:"suppressions"`
-}
-
-// FromSARIF builds the predicate for a SARIF 2.1.0 report.
-//
-// A result of kind "pass" passed. A suppressed result, or one of kind
-// "notApplicable", "informational", "open", or "review", was skipped. Any
-// other result failed and is counted by its level, which defaults to
-// "warning" as in SARIF.
+// FromSARIF builds the predicate for a SARIF 2.1.0 report: it counts the
+// full report, then prunes it.
 func FromSARIF(report []byte) (Predicate, error) {
 	var log sarifLog
 	if err := json.Unmarshal(report, &log); err != nil {
@@ -83,51 +66,188 @@ func FromSARIF(report []byte) (Predicate, error) {
 		return Predicate{}, errors.New("SARIF report has no runs")
 	}
 
-	p := Predicate{Scanners: []Scanner{}, Results: json.RawMessage(report)}
+	p := Predicate{Scanners: []Scanner{}, Results: Log{Version: log.Version, Runs: []Run{}}}
 	for _, run := range log.Runs {
-		d := run.Tool.Driver
-		version := d.SemanticVersion
-		if version == "" {
-			version = d.Version
+		pruned := pruneRun(run)
+		p.Scanners = append(p.Scanners, Scanner{Name: pruned.Tool.Driver.Name, Version: pruned.Tool.Driver.Version})
+		for _, r := range pruned.Results {
+			p.Summary.add(r)
 		}
-		p.Scanners = append(p.Scanners, Scanner{Name: d.Name, Version: version})
-		for _, r := range run.Results {
-			count(&p.Summary, r)
-		}
+		p.Results.Runs = append(p.Results.Runs, pruned)
 	}
 	return p, nil
 }
 
-func count(s *Summary, r sarifResult) {
-	switch {
-	case suppressed(r):
-		s.Skipped++
-		return
-	case r.Kind == "pass":
-		s.Passed++
-		return
-	case r.Kind == "notApplicable", r.Kind == "informational", r.Kind == "open", r.Kind == "review":
-		s.Skipped++
-		return
+// Classify returns a result's outcome under SARIF 2.1.0. A result with a
+// suppression in effect (§3.35) was skipped. Otherwise a result of kind
+// "pass" passed, a result of kind "notApplicable", "informational", "open"
+// or "review" was skipped, and any other result failed (§3.27.9).
+func Classify(r Result) Outcome {
+	if Suppressed(r.Suppressions) {
+		return Skipped
 	}
-	s.Failed++
-	switch r.Level {
-	case "error":
-		s.Level.Error++
-	case "note":
-		s.Level.Note++
-	case "warning", "":
-		s.Level.Warning++
+	switch r.Kind {
+	case "", "fail":
+		return Failed
+	case "pass":
+		return Passed
+	default:
+		return Skipped
 	}
 }
 
-// suppressed is true when a suppression applies. A suppression whose status
-// is "rejected" does not apply.
-func suppressed(r sarifResult) bool {
-	for _, s := range r.Suppressions {
-		if s.Status != "rejected" {
+// Suppressed is true when a suppression is in effect: one whose status is
+// "accepted", or absent. SARIF defines no default status, and scanners such
+// as Checkov write suppressions without one.
+func Suppressed(suppressions []Suppression) bool {
+	for _, s := range suppressions {
+		if s.Status == "" || s.Status == "accepted" {
 			return true
 		}
 	}
 	return false
+}
+
+func (s *Summary) add(r Result) {
+	switch Classify(r) {
+	case Passed:
+		s.Passed++
+	case Skipped:
+		s.Skipped++
+	case Failed:
+		s.Failed++
+		switch r.Level {
+		case "error":
+			s.Level.Error++
+		case "warning":
+			s.Level.Warning++
+		case "note":
+			s.Level.Note++
+		}
+	}
+}
+
+func pruneRun(run sarifRun) Run {
+	d := run.Tool.Driver
+	version := d.SemanticVersion
+	if version == "" {
+		version = d.Version
+	}
+	out := Run{Tool: Tool{Driver: Driver{Name: d.Name, Version: version}}, Results: []Result{}}
+	for _, rule := range d.Rules {
+		if rule.ID != "" {
+			out.Tool.Driver.Rules = append(out.Tool.Driver.Rules, Rule{ID: rule.ID, Properties: severityOf(rule.Properties)})
+		}
+	}
+	for _, r := range run.Results {
+		out.Results = append(out.Results, pruneResult(run, r))
+	}
+	return out
+}
+
+func pruneResult(run sarifRun, r sarifResult) Result {
+	rule := run.rule(r)
+	out := Result{
+		RuleID:     r.RuleID,
+		Kind:       r.Kind,
+		Message:    Message{Text: r.Message.Text},
+		Properties: severityOf(r.Properties),
+	}
+	if out.RuleID == "" && rule != nil {
+		out.RuleID = rule.ID
+	}
+	if out.Kind == "" {
+		out.Kind = "fail"
+	}
+	out.Level = run.level(r, out.Kind, rule)
+	for _, loc := range r.Locations {
+		if pl := loc.PhysicalLocation; pl != nil && pl.ArtifactLocation != nil && pl.ArtifactLocation.URI != "" {
+			l := Location{PhysicalLocation: PhysicalLocation{ArtifactLocation: ArtifactLocation{URI: pl.ArtifactLocation.URI}}}
+			if pl.Region != nil && pl.Region.StartLine > 0 {
+				l.PhysicalLocation.Region = &Region{StartLine: pl.Region.StartLine}
+			}
+			out.Locations = append(out.Locations, l)
+		}
+	}
+	for _, s := range r.Suppressions {
+		out.Suppressions = append(out.Suppressions, Suppression{Kind: s.Kind, Status: s.Status})
+	}
+	return out
+}
+
+// rule returns the rule a result names by index or ID, or nil.
+func (run sarifRun) rule(r sarifResult) *sarifRule {
+	rules := run.Tool.Driver.Rules
+	index, id := r.RuleIndex, r.RuleID
+	if r.Rule != nil {
+		if r.Rule.Index != nil {
+			index = r.Rule.Index
+		}
+		if r.Rule.ID != "" {
+			id = r.Rule.ID
+		}
+	}
+	if index != nil && *index >= 0 && *index < len(rules) {
+		return &rules[*index]
+	}
+	for i := range rules {
+		if id != "" && rules[i].ID == id {
+			return &rules[i]
+		}
+	}
+	return nil
+}
+
+// level returns a result's effective level (§3.27.10): "none" unless it
+// failed; otherwise its own level, the level its invocation's configuration
+// override sets for its rule, its rule's default level, or "warning".
+func (run sarifRun) level(r sarifResult, kind string, rule *sarifRule) string {
+	if kind != "fail" {
+		return "none"
+	}
+	if r.Level != "" {
+		return r.Level
+	}
+	if rule == nil {
+		return "warning"
+	}
+	if r.Provenance != nil && r.Provenance.InvocationIndex != nil {
+		if i := *r.Provenance.InvocationIndex; i >= 0 && i < len(run.Invocations) {
+			for _, o := range run.Invocations[i].RuleConfigurationOverrides {
+				if o.Descriptor.names(run, rule) && o.Configuration.Level != "" {
+					return o.Configuration.Level
+				}
+			}
+		}
+	}
+	if rule.DefaultConfiguration != nil && rule.DefaultConfiguration.Level != "" {
+		return rule.DefaultConfiguration.Level
+	}
+	return "warning"
+}
+
+func (ref descriptorRef) names(run sarifRun, rule *sarifRule) bool {
+	if ref.Index != nil {
+		rules := run.Tool.Driver.Rules
+		return *ref.Index >= 0 && *ref.Index < len(rules) && &rules[*ref.Index] == rule
+	}
+	return ref.ID != "" && ref.ID == rule.ID
+}
+
+// severityOf keeps a "security-severity" property that is a string or a
+// number, and drops every other property.
+func severityOf(props map[string]json.RawMessage) *Properties {
+	v := bytes.TrimSpace(props["security-severity"])
+	if len(v) == 0 {
+		return nil
+	}
+	var scalar any
+	if err := json.Unmarshal(v, &scalar); err != nil {
+		return nil
+	}
+	switch scalar.(type) {
+	case string, float64:
+		return &Properties{SecuritySeverity: json.RawMessage(v)}
+	}
+	return nil
 }

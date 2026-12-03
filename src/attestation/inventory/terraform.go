@@ -1,9 +1,9 @@
 package inventory
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
+	"strconv"
 )
 
 type tfShow struct {
@@ -13,82 +13,106 @@ type tfShow struct {
 }
 
 type tfModule struct {
-	Address      string       `json:"address"`
 	Resources    []tfResource `json:"resources"`
 	ChildModules []tfModule   `json:"child_modules"`
 }
 
 type tfResource struct {
-	Mode   string         `json:"mode"`
-	Type   string         `json:"type"`
-	Name   string         `json:"name"`
-	Index  any            `json:"index"`
-	Values map[string]any `json:"values"`
+	Address      string          `json:"address"`
+	Mode         string          `json:"mode"`
+	Type         string          `json:"type"`
+	Name         string          `json:"name"`
+	Index        json.RawMessage `json:"index"`
+	ProviderName string          `json:"provider_name"`
+	Values       json.RawMessage `json:"values"`
 }
 
 // FromTerraformShow reads the managed resources in `terraform show -json` or
-// `tofu show -json` output. A resource in a module is named with its module
-// address, for example "module.network.db", so names stay unique. The ID is
-// the resource's `arn` when it has one, and its `id` otherwise.
-func FromTerraformShow(data []byte) ([]Resource, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
+// `tofu show -json` output, one component per resource instance.
+//
+// The bom-ref is the resource's `arn` when it has one, and its `id`
+// otherwise. The name is the resource's address within its module, for
+// example `aws_iam_role.task["worker"]`, and the full address is a property.
+// The hash covers all of the resource's values, sensitive ones included.
+func FromTerraformShow(data []byte) ([]Component, error) {
 	var show tfShow
-	if err := dec.Decode(&show); err != nil {
+	if err := json.Unmarshal(data, &show); err != nil {
 		return nil, fmt.Errorf("parse terraform show output: %w", err)
 	}
-	resources := []Resource{}
+	components := []Component{}
 	if show.Values == nil || show.Values.RootModule == nil {
-		return resources, nil
+		return components, nil
 	}
-	return collectModule(*show.Values.RootModule, resources)
+	return collectModule(*show.Values.RootModule, components)
 }
 
-func collectModule(module tfModule, resources []Resource) ([]Resource, error) {
+func collectModule(module tfModule, components []Component) ([]Component, error) {
 	for _, r := range module.Resources {
 		if r.Mode != "managed" {
 			continue
 		}
-		name := r.Name
-		if module.Address != "" {
-			name = module.Address + "." + r.Name
-		}
-		key, err := tfKey(r.Index)
+		c, err := tfComponent(r)
 		if err != nil {
-			return nil, fmt.Errorf("resource %s.%s: %w", r.Type, name, err)
+			return nil, fmt.Errorf("resource %s: %w", r.Address, err)
 		}
-		resources = append(resources, Resource{Type: r.Type, Name: name, ID: tfID(r.Values), Key: key})
+		components = append(components, c)
 	}
 	for _, child := range module.ChildModules {
 		var err error
-		if resources, err = collectModule(child, resources); err != nil {
+		if components, err = collectModule(child, components); err != nil {
 			return nil, err
 		}
 	}
-	return resources, nil
+	return components, nil
 }
 
-func tfID(values map[string]any) string {
-	if arn, ok := values["arn"].(string); ok && arn != "" {
-		return arn
+func tfComponent(r tfResource) (Component, error) {
+	index, err := tfIndex(r.Index)
+	if err != nil {
+		return Component{}, err
 	}
-	id, _ := values["id"].(string)
-	return id
+	c := Component{
+		Type:       TypePlatform,
+		Name:       r.Type + "." + r.Name + index,
+		Properties: properties(PropType, r.Type, PropAddress, r.Address, PropProvider, r.ProviderName),
+	}
+	if len(r.Values) == 0 || string(r.Values) == "null" {
+		return c, nil
+	}
+	var ids struct {
+		ARN any `json:"arn"`
+		ID  any `json:"id"`
+	}
+	if err := json.Unmarshal(r.Values, &ids); err != nil {
+		return Component{}, fmt.Errorf("parse values: %w", err)
+	}
+	if arn, ok := ids.ARN.(string); ok && arn != "" {
+		c.BOMRef = arn
+	} else if id, ok := ids.ID.(string); ok {
+		c.BOMRef = id
+	}
+	if c.Hashes, err = ConfigHash(r.Values); err != nil {
+		return Component{}, err
+	}
+	return c, nil
 }
 
-func tfKey(index any) (any, error) {
-	switch v := index.(type) {
-	case nil:
-		return nil, nil
+// tfIndex formats a count index or for_each key as it appears in an
+// address: [0] or ["worker"].
+func tfIndex(index json.RawMessage) (string, error) {
+	if len(index) == 0 || string(index) == "null" {
+		return "", nil
+	}
+	var key any
+	if err := json.Unmarshal(index, &key); err != nil {
+		return "", fmt.Errorf("parse index: %w", err)
+	}
+	switch k := key.(type) {
 	case string:
-		return v, nil
-	case json.Number:
-		n, err := v.Int64()
-		if err != nil {
-			return nil, fmt.Errorf("invalid count index %s", v)
-		}
-		return int(n), nil
+		return "[" + strconv.Quote(k) + "]", nil
+	case float64:
+		return "[" + string(index) + "]", nil
 	default:
-		return nil, fmt.Errorf("unsupported index %v", v)
+		return "", fmt.Errorf("unsupported index %s", index)
 	}
 }

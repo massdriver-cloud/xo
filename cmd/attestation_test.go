@@ -110,31 +110,35 @@ func pushedStatement(t *testing.T, reg *fakeRegistry, step string) map[string]an
 
 func TestAttestationInventory(t *testing.T) {
 	reg := setupAttestation(t)
-	show := writeTempFile(t, `{"values":{"root_module":{"resources":[{"mode":"managed","type":"aws_s3_bucket","name":"logs","values":{"id":"logs","arn":"arn:aws:s3:::logs"}}]}}}`)
-	state := writeTempFile(t, `{"version":4}`)
+	show := writeTempFile(t, `{"values":{"root_module":{"resources":[{"address":"aws_s3_bucket.logs","mode":"managed","type":"aws_s3_bucket","name":"logs","values":{"id":"logs","arn":"arn:aws:s3:::logs"}}]}}}`)
 
-	rootCmd.SetArgs([]string{"attestation", "inventory", "--step", "src", "--output", "", "--tool", "opentofu", "--tool-version", "1.10.6", "--input", show, "--source", state})
+	rootCmd.SetArgs([]string{"attestation", "inventory", "--step", "src", "--output", "", "--tool", "opentofu", "--tool-version", "1.10.6", "--input", show})
 	require.NoError(t, rootCmd.Execute())
 
 	stmt := pushedStatement(t, reg, "src")
 	require.Equal(t, "https://in-toto.io/Statement/v1", stmt["_type"])
-	require.Equal(t, "https://massdriver.cloud/attestations/inventory/v1", stmt["predicateType"])
+	require.Equal(t, "https://cyclonedx.org/bom", stmt["predicateType"])
 	subject := stmt["subject"].([]any)[0].(map[string]any)
 	require.Equal(t, "acme/7f3c9a2e-5b1d-4c8e-9a0f-2d6e8b4c1a37/src", subject["name"])
 	require.Equal(t, map[string]any{"sha256": strings.TrimPrefix(digest.FromBytes(reg.subject).String(), "sha256:")}, subject["digest"])
 
 	predicate := stmt["predicate"].(map[string]any)
-	require.Equal(t, "opentofu", predicate["tool"])
-	require.Equal(t, "1.10.6", predicate["tool_version"])
-	require.Equal(t, []any{map[string]any{"type": "aws_s3_bucket", "name": "logs", "id": "arn:aws:s3:::logs"}}, predicate["resources"])
-	source := predicate["source"].(map[string]any)
-	require.Equal(t, map[string]any{"sha256": strings.TrimPrefix(digest.FromString(`{"version":4}`).String(), "sha256:")}, source["digest"])
-	require.NotContains(t, source, "content")
+	require.Equal(t, "CycloneDX", predicate["bomFormat"])
+	require.Equal(t, "1.6", predicate["specVersion"])
+	tools := predicate["metadata"].(map[string]any)["tools"].(map[string]any)["components"]
+	require.Equal(t, []any{map[string]any{"type": "application", "name": "opentofu", "version": "1.10.6"}}, tools)
+	components := predicate["components"].([]any)
+	require.Len(t, components, 1)
+	component := components[0].(map[string]any)
+	require.Equal(t, "arn:aws:s3:::logs", component["bom-ref"])
+	require.Equal(t, "aws_s3_bucket.logs", component["name"])
+	require.Len(t, component["hashes"], 1)
 }
 
 func TestAttestationCompliance_Output(t *testing.T) {
 	reg := setupAttestation(t)
-	report := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"checkov","version":"3.2.0"}},"results":[{"ruleId":"CKV_AWS_157","level":"error"}]}]}`
+	report := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"checkov","version":"3.2.0"}},"results":[{"ruleId":"CKV_AWS_157","level":"error","message":{"text":"not multi-AZ"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"main.tf"},"region":{"startLine":3,"snippet":{"text":"password = hunter2"}}}}]}]}]}`
+	pruned := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"checkov","version":"3.2.0"}},"results":[{"ruleId":"CKV_AWS_157","kind":"fail","level":"error","message":{"text":"not multi-AZ"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"main.tf"},"region":{"startLine":3}}}]}]}]}`
 	sarif := writeTempFile(t, report)
 	out := t.TempDir() + "/compliance.json"
 
@@ -154,7 +158,7 @@ func TestAttestationCompliance_Output(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &stmt))
 	require.Equal(t, "https://massdriver.cloud/attestations/compliance/v1", stmt.PredicateType)
 	require.Equal(t, float64(1), stmt.Predicate.Summary["failed"])
-	require.JSONEq(t, report, string(stmt.Predicate.Results))
+	require.JSONEq(t, pruned, string(stmt.Predicate.Results))
 }
 
 func TestAttestation_RequiresStep(t *testing.T) {

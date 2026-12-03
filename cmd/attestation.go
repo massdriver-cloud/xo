@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"xo/src/attestation"
@@ -27,23 +26,29 @@ var attestationCmd = &cobra.Command{
 var attestationInventoryCmd = &cobra.Command{
 	Use:   "inventory",
 	Short: "Attest to the cloud resources a step manages",
-	Long: `Read the resources a step manages from the IaC tool's output and attest to them.
+	Long: `Read the resources a step manages from the IaC tool's output and attest to
+them as a CycloneDX bill of materials.
 
 --input is, by tool:
   opentofu, terraform  output of 'tofu show -json' or 'terraform show -json'
   helm                 output of 'helm get manifest'
-  bicep                output of 'az stack <scope> show -o json'
+  bicep                output of 'az stack <scope> create' or 'az stack <scope> show'
 
---source names the record the inventory was read from, such as the state
-file. Only its sha256 digest goes in the attestation, never its content.`,
+For helm, --objects is the release's objects as the cluster holds them, for
+example the output of 'kubectl get -f <manifest> -o json', so each object is
+identified by its uid.`,
 	RunE: runAttestationInventory,
 }
 
 var attestationComplianceCmd = &cobra.Command{
 	Use:   "compliance",
 	Short: "Attest to a scanner's SARIF report of a step's plan",
-	Long:  `Attest to a SARIF 2.1.0 report. The report is carried as the scanner wrote it, with a summary of its results.`,
-	RunE:  runAttestationCompliance,
+	Long: `Attest to a SARIF 2.1.0 report from any scanner. The attestation holds a
+summary of the report's results and the report pruned to each result's rule,
+kind, level, message, file, line, suppressions, and security severity. Every
+other field is left out, since fields such as code snippets can hold values
+from the plan.`,
+	RunE: runAttestationCompliance,
 }
 
 func init() {
@@ -56,7 +61,7 @@ func init() {
 	attestationInventoryCmd.Flags().StringP("tool", "t", "", "IaC tool: opentofu, terraform, helm, or bicep")
 	attestationInventoryCmd.Flags().String("tool-version", "", "Version of the IaC tool")
 	attestationInventoryCmd.Flags().StringP("input", "i", "", "File with the tool's output")
-	attestationInventoryCmd.Flags().String("source", "", "File the inventory was read from, recorded by digest only")
+	attestationInventoryCmd.Flags().String("objects", "", "File with the Helm release's objects as the cluster holds them")
 	attestationInventoryCmd.Flags().StringP("namespace", "n", "", "Namespace of Helm objects whose manifest sets none")
 	_ = attestationInventoryCmd.MarkFlagRequired("tool")
 	_ = attestationInventoryCmd.MarkFlagRequired("input")
@@ -74,7 +79,7 @@ func runAttestationInventory(cmd *cobra.Command, args []string) error {
 	tool, _ := cmd.Flags().GetString("tool")
 	toolVersion, _ := cmd.Flags().GetString("tool-version")
 	inputPath, _ := cmd.Flags().GetString("input")
-	sourcePath, _ := cmd.Flags().GetString("source")
+	objectsPath, _ := cmd.Flags().GetString("objects")
 	namespace, _ := cmd.Flags().GetString("namespace")
 
 	input, err := os.ReadFile(inputPath)
@@ -82,16 +87,20 @@ func runAttestationInventory(cmd *cobra.Command, args []string) error {
 		return telemetry.LogError(span, err, "failed to read inventory input")
 	}
 
-	var resources []inventory.Resource
-	sourceType := "application/json"
+	var components []inventory.Component
 	switch tool {
 	case "opentofu", "terraform":
-		resources, err = inventory.FromTerraformShow(input)
+		components, err = inventory.FromTerraformShow(input)
 	case "helm":
-		resources, err = inventory.FromHelmManifest(input, namespace)
-		sourceType = "application/yaml"
+		var objects []byte
+		if objectsPath != "" {
+			if objects, err = os.ReadFile(objectsPath); err != nil {
+				return telemetry.LogError(span, err, "failed to read helm objects")
+			}
+		}
+		components, err = inventory.FromHelmManifest(input, objects, namespace)
 	case "bicep":
-		resources, err = inventory.FromAzureStack(input)
+		components, err = inventory.FromAzureStack(input)
 	default:
 		err = fmt.Errorf("unsupported tool %q: use opentofu, terraform, helm, or bicep", tool)
 	}
@@ -99,17 +108,9 @@ func runAttestationInventory(cmd *cobra.Command, args []string) error {
 		return telemetry.LogError(span, err, "failed to read inventory")
 	}
 
-	predicate := inventory.Predicate{Tool: tool, ToolVersion: toolVersion, Resources: resources}
-	if sourcePath != "" {
-		source, readErr := os.ReadFile(sourcePath)
-		if readErr != nil {
-			return telemetry.LogError(span, readErr, "failed to read inventory source")
-		}
-		predicate.Source = inventory.Source(filepath.Base(sourcePath), sourceType, source)
-	}
-
-	log.Info().Msgf("attesting to %d resources managed by %s", len(resources), tool)
-	if err := attest(ctx, cmd, inventory.PredicateType, predicate); err != nil {
+	bom := inventory.New(tool, toolVersion, time.Now(), components)
+	log.Info().Msgf("attesting to %d resources managed by %s", len(components), tool)
+	if err := attest(ctx, cmd, inventory.PredicateType, bom); err != nil {
 		return telemetry.LogError(span, err, "failed to attest to inventory")
 	}
 	return nil
