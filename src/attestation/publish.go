@@ -32,13 +32,9 @@ func NewPublisher() (*Publisher, error) {
 // "", and of the step's manifest otherwise. A statement about the deployment
 // or step names it as its subject.
 func (p *Publisher) Subject(ctx context.Context, step string) (ResourceDescriptor, error) {
-	repo, err := p.service.Target(step)
+	desc, err := p.service.Subject(ctx, step)
 	if err != nil {
 		return ResourceDescriptor{}, err
-	}
-	desc, err := repo.Resolve(ctx, attestations.SubjectTag)
-	if err != nil {
-		return ResourceDescriptor{}, fmt.Errorf("resolve attestation subject: %w", err)
 	}
 	digest, err := Digest(desc.Digest.String())
 	if err != nil {

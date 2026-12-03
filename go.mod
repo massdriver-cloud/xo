@@ -8,7 +8,7 @@ require (
 	github.com/honeycombio/otel-config-go v1.17.0
 	github.com/itchyny/gojq v0.12.17
 	github.com/kelseyhightower/envconfig v1.4.0
-	github.com/massdriver-cloud/massdriver-sdk-go v0.7.3-0.20261202031353-a9d2e80fbc55
+	github.com/massdriver-cloud/massdriver-sdk-go v0.7.3-0.20261203233921-db065851ef96
 	github.com/massdriver-cloud/terraform-config-inspect v0.0.2
 	github.com/mitchellh/go-homedir v1.1.0
 	github.com/opencontainers/go-digest v1.0.0

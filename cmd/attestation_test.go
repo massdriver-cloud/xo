@@ -27,6 +27,9 @@ type fakeRegistry struct {
 	// status, when set, answers every request, and pushStatus every push.
 	status     int
 	pushStatus int
+	// noDigestHeader leaves out Docker-Content-Digest, which registries need
+	// not send.
+	noDigestHeader bool
 }
 
 func (f *fakeRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -40,7 +43,9 @@ func (f *fakeRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(f.pushStatus)
 	case strings.HasSuffix(p, "/manifests/latest"):
 		w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
-		w.Header().Set("Docker-Content-Digest", digest.FromBytes(f.subject).String())
+		if !f.noDigestHeader {
+			w.Header().Set("Docker-Content-Digest", digest.FromBytes(f.subject).String())
+		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(f.subject)))
 		if r.Method == http.MethodGet {
 			_, _ = w.Write(f.subject)
@@ -56,7 +61,9 @@ func (f *fakeRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		repo, ref, _ := strings.Cut(p, "/manifests/")
 		f.manifests[repo+"@"+ref] = body
-		w.Header().Set("Docker-Content-Digest", digest.FromBytes(body).String())
+		if !f.noDigestHeader {
+			w.Header().Set("Docker-Content-Digest", digest.FromBytes(body).String())
+		}
 		w.WriteHeader(http.StatusCreated)
 	default:
 		w.WriteHeader(http.StatusNotFound)
@@ -241,4 +248,17 @@ func TestAttestationCompliance_UnknownFormat(t *testing.T) {
 	setupAttestation(t)
 	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", "", "--format", "trivy", "--input", writeTempFile(t, `{}`)})
 	require.ErrorContains(t, rootCmd.Execute(), "unsupported format")
+}
+
+func TestAttestationInventory_NoDigestHeader(t *testing.T) {
+	reg := setupAttestation(t)
+	reg.noDigestHeader = true
+	show := writeTempFile(t, `{"values":{"root_module":{"resources":[]}}}`)
+
+	rootCmd.SetArgs([]string{"attestation", "inventory", "--step", "src", "--output", "", "--tool", "opentofu", "--input", show})
+	require.NoError(t, rootCmd.Execute())
+
+	stmt := pushedStatement(t, reg, "src")
+	subject := stmt["subject"].([]any)[0].(map[string]any)
+	require.Equal(t, map[string]any{"sha256": strings.TrimPrefix(digest.FromBytes(reg.subject).String(), "sha256:")}, subject["digest"])
 }
