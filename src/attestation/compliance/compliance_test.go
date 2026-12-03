@@ -19,7 +19,7 @@ func TestFromSARIF_Checkov(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []compliance.Scanner{{Name: "Checkov", Version: "3.2.0"}}; !reflect.DeepEqual(p.Scanners, want) {
+	if want := []compliance.Scanner{{Name: "Checkov", Version: "3.2.0", Source: "sarif"}}; !reflect.DeepEqual(p.Scanners, want) {
 		t.Errorf("Scanners = %+v, want %+v", p.Scanners, want)
 	}
 	if want := (compliance.Summary{Failed: 1, Skipped: 1, Level: compliance.Level{Error: 1}}); p.Summary != want {
@@ -160,7 +160,7 @@ func TestPredicateJSON_EmptyResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"scanners":[{"name":"checkov"}],"summary":{"passed":0,"failed":0,"skipped":0,"level":{"error":0,"warning":0,"note":0}},` +
+	want := `{"scanners":[{"name":"checkov","source":"sarif"}],"summary":{"passed":0,"failed":0,"skipped":0,"level":{"error":0,"warning":0,"note":0}},` +
 		`"results":{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"checkov"}},"results":[]}]}}`
 	if string(got) != want {
 		t.Errorf("got  %s\nwant %s", got, want)

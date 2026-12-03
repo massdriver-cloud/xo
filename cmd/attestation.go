@@ -42,12 +42,18 @@ identified by its uid.`,
 
 var attestationComplianceCmd = &cobra.Command{
 	Use:   "compliance",
-	Short: "Attest to a scanner's SARIF report of a step's plan",
-	Long: `Attest to a SARIF 2.1.0 report from any scanner. The attestation holds a
-summary of the report's results and the report pruned to each result's rule,
-kind, level, message, file, line, suppressions, and security severity. Every
-other field is left out, since fields such as code snippets can hold values
-from the plan.`,
+	Short: "Attest to a compliance scan of a step",
+	Long: `Attest to a compliance scanner's report of a step.
+
+--format is the report's format:
+  sarif    a SARIF 2.1.0 report from any scanner (default)
+  checkov  output of 'checkov -o json', which also lists passed checks;
+           run Checkov without --quiet, which leaves out passed and skipped checks
+
+The attestation holds a summary of the report's results and the report as
+SARIF, pruned to each result's rule, kind, level, message, file, line,
+suppressions, and security severity. Every other field is left out, since
+fields such as code snippets can hold values from the plan.`,
 	RunE: runAttestationCompliance,
 }
 
@@ -67,8 +73,9 @@ func init() {
 	_ = attestationInventoryCmd.MarkFlagRequired("input")
 
 	attestationCmd.AddCommand(attestationComplianceCmd)
-	attestationComplianceCmd.Flags().StringP("sarif", "f", "", "SARIF 2.1.0 report")
-	_ = attestationComplianceCmd.MarkFlagRequired("sarif")
+	attestationComplianceCmd.Flags().StringP("input", "i", "", "File with the scanner's report")
+	attestationComplianceCmd.Flags().StringP("format", "f", "sarif", "Format of the report: sarif or checkov")
+	_ = attestationComplianceCmd.MarkFlagRequired("input")
 }
 
 func runAttestationInventory(cmd *cobra.Command, args []string) error {
@@ -121,14 +128,24 @@ func runAttestationCompliance(cmd *cobra.Command, args []string) error {
 	telemetry.SetSpanAttributes(span)
 	defer span.End()
 
-	sarifPath, _ := cmd.Flags().GetString("sarif")
-	report, err := os.ReadFile(sarifPath)
+	inputPath, _ := cmd.Flags().GetString("input")
+	format, _ := cmd.Flags().GetString("format")
+	report, err := os.ReadFile(inputPath)
 	if err != nil {
-		return telemetry.LogError(span, err, "failed to read SARIF report")
+		return telemetry.LogError(span, err, "failed to read compliance report")
 	}
-	predicate, err := compliance.FromSARIF(report)
+
+	var predicate compliance.Predicate
+	switch format {
+	case "sarif":
+		predicate, err = compliance.FromSARIF(report)
+	case "checkov":
+		predicate, err = compliance.FromCheckovJSON(report)
+	default:
+		err = fmt.Errorf("unsupported format %q: use sarif or checkov", format)
+	}
 	if err != nil {
-		return telemetry.LogError(span, err, "failed to read SARIF report")
+		return telemetry.LogError(span, err, "failed to read compliance report")
 	}
 
 	s := predicate.Summary

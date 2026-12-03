@@ -142,7 +142,7 @@ func TestAttestationCompliance_Output(t *testing.T) {
 	sarif := writeTempFile(t, report)
 	out := t.TempDir() + "/compliance.json"
 
-	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", out, "--sarif", sarif})
+	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", out, "--format", "sarif", "--input", sarif})
 	require.NoError(t, rootCmd.Execute())
 	require.Empty(t, reg.manifests, "--output must not push")
 
@@ -164,7 +164,7 @@ func TestAttestationCompliance_Output(t *testing.T) {
 func TestAttestation_RequiresStep(t *testing.T) {
 	setupAttestation(t)
 	sarif := writeTempFile(t, `{"version":"2.1.0","runs":[{}]}`)
-	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "", "--output", "", "--sarif", sarif})
+	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "", "--output", "", "--format", "sarif", "--input", sarif})
 	require.ErrorContains(t, rootCmd.Execute(), "a step is required")
 }
 
@@ -179,7 +179,7 @@ func TestAttestation_PublishFailureWarns(t *testing.T) {
 			reg := setupAttestation(t)
 			reg.status, reg.pushStatus = tc.status, tc.pushStatus
 
-			rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", "", "--sarif", writeTempFile(t, sarif)})
+			rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", "", "--format", "sarif", "--input", writeTempFile(t, sarif)})
 			require.NoError(t, rootCmd.Execute())
 			require.Empty(t, reg.manifests)
 		})
@@ -192,7 +192,7 @@ func TestAttestation_OutputWithoutSubjectWarns(t *testing.T) {
 	out := t.TempDir() + "/compliance.json"
 	sarif := writeTempFile(t, `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"checkov"}},"results":[]}]}`)
 
-	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", out, "--sarif", sarif})
+	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", out, "--format", "sarif", "--input", sarif})
 	require.NoError(t, rootCmd.Execute())
 	require.NoFileExists(t, out)
 }
@@ -206,7 +206,7 @@ func TestAttestation_PublishTimeoutWarns(t *testing.T) {
 	t.Setenv("MASSDRIVER_URL", srv.URL)
 
 	sarif := writeTempFile(t, `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"checkov"}},"results":[]}]}`)
-	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", "", "--timeout", "100ms", "--sarif", sarif})
+	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", "", "--timeout", "100ms", "--format", "sarif", "--input", sarif})
 	start := time.Now()
 	require.NoError(t, rootCmd.Execute())
 	require.Less(t, time.Since(start), 5*time.Second)
@@ -215,6 +215,30 @@ func TestAttestation_PublishTimeoutWarns(t *testing.T) {
 func TestAttestation_BadReportFails(t *testing.T) {
 	setupAttestation(t)
 	sarif := writeTempFile(t, `{"version":"1.0.0","runs":[]}`)
-	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", "", "--sarif", sarif})
+	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", "", "--format", "sarif", "--input", sarif})
 	require.Error(t, rootCmd.Execute())
+}
+
+func TestAttestationCompliance_Checkov(t *testing.T) {
+	reg := setupAttestation(t)
+	report := writeTempFile(t, `{"check_type":"terraform_plan","results":{`+
+		`"passed_checks":[{"check_id":"CKV_AWS_16","check_name":"encrypted","check_result":{"result":"PASSED"},"repo_file_path":"/main.tf","file_line_range":[1,4]}],`+
+		`"failed_checks":[{"check_id":"CKV_AWS_157","check_name":"multi-AZ","check_result":{"result":"FAILED"},"repo_file_path":"/main.tf","file_line_range":[1,4]}],`+
+		`"skipped_checks":[]},"summary":{"checkov_version":"3.2.0"}}`)
+
+	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", "", "--format", "checkov", "--input", report})
+	require.NoError(t, rootCmd.Execute())
+
+	stmt := pushedStatement(t, reg, "src")
+	predicate := stmt["predicate"].(map[string]any)
+	require.Equal(t, []any{map[string]any{"name": "Checkov", "version": "3.2.0", "source": "checkov-json"}}, predicate["scanners"])
+	summary := predicate["summary"].(map[string]any)
+	require.Equal(t, float64(1), summary["passed"])
+	require.Equal(t, float64(1), summary["failed"])
+}
+
+func TestAttestationCompliance_UnknownFormat(t *testing.T) {
+	setupAttestation(t)
+	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", "", "--format", "trivy", "--input", writeTempFile(t, `{}`)})
+	require.ErrorContains(t, rootCmd.Execute(), "unsupported format")
 }

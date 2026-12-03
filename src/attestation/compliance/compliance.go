@@ -24,7 +24,16 @@ type Predicate struct {
 type Scanner struct {
 	Name    string `json:"name"`
 	Version string `json:"version,omitempty"`
+	// Source is the scanner output the run was read from: [SourceSARIF], or
+	// a native format xo converted to SARIF, such as [SourceCheckovJSON].
+	Source string `json:"source"`
 }
+
+// Scanner output formats.
+const (
+	SourceSARIF       = "sarif"
+	SourceCheckovJSON = "checkov-json"
+)
 
 // Summary counts the report's results by [Outcome].
 type Summary struct {
@@ -52,9 +61,13 @@ const (
 	Skipped Outcome = "skipped"
 )
 
-// FromSARIF builds the predicate for a SARIF 2.1.0 report: it counts the
-// full report, then prunes it.
+// FromSARIF builds the predicate for a SARIF 2.1.0 report from any scanner:
+// it counts the full report, then prunes it.
 func FromSARIF(report []byte) (Predicate, error) {
+	return fromSARIF(report, SourceSARIF)
+}
+
+func fromSARIF(report []byte, source string) (Predicate, error) {
 	var log sarifLog
 	if err := json.Unmarshal(report, &log); err != nil {
 		return Predicate{}, fmt.Errorf("parse SARIF: %w", err)
@@ -69,7 +82,7 @@ func FromSARIF(report []byte) (Predicate, error) {
 	p := Predicate{Scanners: []Scanner{}, Results: Log{Version: log.Version, Runs: []Run{}}}
 	for _, run := range log.Runs {
 		pruned := pruneRun(run)
-		p.Scanners = append(p.Scanners, Scanner{Name: pruned.Tool.Driver.Name, Version: pruned.Tool.Driver.Version})
+		p.Scanners = append(p.Scanners, Scanner{Name: pruned.Tool.Driver.Name, Version: pruned.Tool.Driver.Version, Source: source})
 		for _, r := range pruned.Results {
 			p.Summary.add(r)
 		}
