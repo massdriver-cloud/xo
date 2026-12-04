@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -54,10 +55,16 @@ var attestationComplianceCmd = &cobra.Command{
   checkov  output of 'checkov -o json', which also lists passed checks;
            run Checkov without --quiet, which leaves out passed and skipped checks
 
+--terraform-dir is the root module of a Terraform or OpenTofu step, after
+'init'. Each result about a resource, by its address, is pointed at the file
+and lines that declare the resource, relative to --source-root. Use it for
+scanners that report plan files, which report each result in the plan.
+
 The attestation holds a summary of the report's results and the report as
-SARIF, pruned to each result's rule, kind, level, message, file, line,
-suppressions, and security severity. Every other field is left out, since
-fields such as code snippets can hold values from the plan.`,
+SARIF, pruned to each result's rule, kind, level, message, file, lines,
+resource, suppressions, and security severity, and each rule's help link.
+Every other field is left out, since fields such as code snippets can hold
+values from the plan.`,
 	RunE: runAttestationCompliance,
 }
 
@@ -80,6 +87,8 @@ func init() {
 	attestationCmd.AddCommand(attestationComplianceCmd)
 	attestationComplianceCmd.Flags().StringP("input", "i", "", "File with the scanner's report")
 	attestationComplianceCmd.Flags().StringP("format", "f", "sarif", "Format of the report: sarif or checkov")
+	attestationComplianceCmd.Flags().String("terraform-dir", "", "Root module to find each resource's declaration in")
+	attestationComplianceCmd.Flags().String("source-root", "", "Directory files are given relative to (defaults to --terraform-dir)")
 	_ = attestationComplianceCmd.MarkFlagRequired("input")
 }
 
@@ -158,6 +167,16 @@ func runAttestationCompliance(cmd *cobra.Command, args []string) error {
 	}
 	if err != nil {
 		return telemetry.LogError(span, err, "failed to read compliance report")
+	}
+
+	if dir, _ := cmd.Flags().GetString("terraform-dir"); dir != "" {
+		root, _ := cmd.Flags().GetString("source-root")
+		located, err := predicate.LocateTerraform(dir, cmp.Or(root, dir))
+		if err != nil {
+			log.Warn().Err(err).Msg("could not find where resources are declared")
+		} else {
+			log.Info().Msgf("found the declarations of the resources of %d results", located)
+		}
 	}
 
 	s := predicate.Summary
