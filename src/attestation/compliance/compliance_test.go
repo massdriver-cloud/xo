@@ -31,11 +31,13 @@ func TestFromSARIF_Checkov(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"Checkov","version":"3.2.0","rules":[` +
-		`{"id":"CKV_AWS_157"},{"id":"CKV_AWS_16","properties":{"security-severity":"8.0"}}]}},"results":[` +
+		`{"id":"CKV_AWS_157","helpUri":"https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-general-policies/general-73"},` +
+		`{"id":"CKV_AWS_16","properties":{"security-severity":"8.0"}}]}},"results":[` +
 		`{"ruleId":"CKV_AWS_157","kind":"fail","level":"error","message":{"text":"Ensure that RDS instances have Multi-AZ enabled"},` +
-		`"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/main.tf"},"region":{"startLine":38}}}]},` +
+		`"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/main.tf"},"region":{"startLine":38,"endLine":45}},` +
+		`"logicalLocations":[{"fullyQualifiedName":"aws_db_instance.main","kind":"resource"}]}]},` +
 		`{"ruleId":"CKV_AWS_16","kind":"fail","level":"warning","message":{"text":"Ensure all data stored in the RDS is securely encrypted at rest"},` +
-		`"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/main.tf"},"region":{"startLine":38}}}],` +
+		`"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/main.tf"},"region":{"startLine":38,"endLine":45}}}],` +
 		`"suppressions":[{"kind":"inSource"}]}]}]}`
 	if string(got) != want {
 		t.Errorf("pruned report:\ngot  %s\nwant %s", got, want)

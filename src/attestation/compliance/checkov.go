@@ -2,6 +2,7 @@ package compliance
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -38,6 +39,9 @@ type checkovRecord struct {
 	} `json:"check_result"`
 	RepoFilePath         string          `json:"repo_file_path"`
 	FileLineRange        []int           `json:"file_line_range"`
+	Resource             string          `json:"resource"`
+	ResourceAddress      string          `json:"resource_address"`
+	Guideline            string          `json:"guideline"`
 	Severity             *string         `json:"severity"`
 	VulnerabilityDetails json.RawMessage `json:"vulnerability_details"`
 }
@@ -69,7 +73,7 @@ func FromCheckovJSON(data []byte) (Predicate, error) {
 				}
 				if !rules[record.CheckID] {
 					rules[record.CheckID] = true
-					run.Tool.Driver.Rules = append(run.Tool.Driver.Rules, Rule{ID: record.CheckID, Properties: checkovSeverity(record)})
+					run.Tool.Driver.Rules = append(run.Tool.Driver.Rules, Rule{ID: record.CheckID, HelpURI: record.Guideline, Properties: checkovSeverity(record)})
 				}
 				run.Results = append(run.Results, checkovResult(record))
 			}
@@ -129,15 +133,22 @@ func checkovResult(record checkovRecord) Result {
 			r.Level = "warning"
 		}
 	}
+	var loc Location
 	if path := strings.TrimLeft(record.RepoFilePath, "/"); path != "" {
-		line := 1
+		region := &Region{StartLine: 1}
 		if len(record.FileLineRange) > 0 && record.FileLineRange[0] > 0 {
-			line = record.FileLineRange[0]
+			region.StartLine = record.FileLineRange[0]
+			if len(record.FileLineRange) > 1 {
+				region.EndLine = record.FileLineRange[1]
+			}
 		}
-		r.Locations = []Location{{PhysicalLocation: PhysicalLocation{
-			ArtifactLocation: ArtifactLocation{URI: escapePath(path)},
-			Region:           &Region{StartLine: line},
-		}}}
+		loc.PhysicalLocation = &PhysicalLocation{ArtifactLocation: ArtifactLocation{URI: escapePath(path)}, Region: region}
+	}
+	if address := cmp.Or(record.ResourceAddress, record.Resource); address != "" {
+		loc.LogicalLocations = []LogicalLocation{{FullyQualifiedName: address, Kind: "resource"}}
+	}
+	if loc.PhysicalLocation != nil || loc.LogicalLocations != nil {
+		r.Locations = []Location{loc}
 	}
 	return r
 }

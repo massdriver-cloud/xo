@@ -28,9 +28,10 @@ type Driver struct {
 	Rules   []Rule `json:"rules,omitempty"`
 }
 
-// Rule is a scanner rule.
+// Rule is a scanner rule and the page that explains it.
 type Rule struct {
 	ID         string      `json:"id"`
+	HelpURI    string      `json:"helpUri,omitempty"`
 	Properties *Properties `json:"properties,omitempty"`
 }
 
@@ -51,9 +52,19 @@ type Message struct {
 	Text string `json:"text"`
 }
 
-// Location is the file and line of a result.
+// Location is where a result is: a file and lines, the resource it is
+// about, or both.
 type Location struct {
-	PhysicalLocation PhysicalLocation `json:"physicalLocation"`
+	PhysicalLocation *PhysicalLocation `json:"physicalLocation,omitempty"`
+	LogicalLocations []LogicalLocation `json:"logicalLocations,omitempty"`
+}
+
+// LogicalLocation is a named thing a result is about, such as a resource
+// address.
+type LogicalLocation struct {
+	Name               string `json:"name,omitempty"`
+	FullyQualifiedName string `json:"fullyQualifiedName,omitempty"`
+	Kind               string `json:"kind,omitempty"`
 }
 
 // PhysicalLocation is a file and, optionally, a line in it.
@@ -67,9 +78,10 @@ type ArtifactLocation struct {
 	URI string `json:"uri"`
 }
 
-// Region is the line a result starts on.
+// Region is the lines a result spans.
 type Region struct {
 	StartLine int `json:"startLine"`
+	EndLine   int `json:"endLine,omitempty"`
 }
 
 // Suppression is a request to suppress a result, without its justification.
@@ -108,11 +120,13 @@ type sarifRun struct {
 			} `json:"configuration"`
 		} `json:"ruleConfigurationOverrides"`
 	} `json:"invocations"`
-	Results []sarifResult `json:"results"`
+	LogicalLocations []sarifLogicalLocation `json:"logicalLocations"`
+	Results          []sarifResult          `json:"results"`
 }
 
 type sarifRule struct {
 	ID                   string `json:"id"`
+	HelpURI              string `json:"helpUri"`
 	DefaultConfiguration *struct {
 		Level string `json:"level"`
 	} `json:"defaultConfiguration"`
@@ -140,8 +154,10 @@ type sarifResult struct {
 			} `json:"artifactLocation"`
 			Region *struct {
 				StartLine int `json:"startLine"`
+				EndLine   int `json:"endLine"`
 			} `json:"region"`
 		} `json:"physicalLocation"`
+		LogicalLocations []sarifLogicalLocation `json:"logicalLocations"`
 	} `json:"locations"`
 	Suppressions []struct {
 		Kind   string `json:"kind"`
@@ -151,4 +167,11 @@ type sarifResult struct {
 		InvocationIndex *int `json:"invocationIndex"`
 	} `json:"provenance"`
 	Properties map[string]json.RawMessage `json:"properties"`
+}
+
+type sarifLogicalLocation struct {
+	Index              *int   `json:"index"`
+	Name               string `json:"name"`
+	FullyQualifiedName string `json:"fullyQualifiedName"`
+	Kind               string `json:"kind"`
 }

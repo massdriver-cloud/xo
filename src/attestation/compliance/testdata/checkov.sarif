@@ -23,12 +23,14 @@
               "name": "Ensure all data stored in the RDS is securely encrypted at rest",
               "shortDescription": { "text": "Ensure all data stored in the RDS is securely encrypted at rest" },
               "defaultConfiguration": { "level": "error" },
+              "helpUri": "javascript:alert(1)",
               "properties": { "security-severity": "8.0", "tags": ["security"] }
             }
           ],
           "organization": "bridgecrew"
         }
       },
+      "logicalLocations": [{ "fullyQualifiedName": "aws_db_instance.main", "decoratedName": "main", "kind": "resource" }],
       "results": [
         {
           "ruleId": "CKV_AWS_157",
@@ -45,7 +47,8 @@
                   "endLine": 45,
                   "snippet": { "text": "resource \"aws_db_instance\" \"main\" {\n  password = \"hunter2\"\n  multi_az = false\n}\n" }
                 }
-              }
+              },
+              "logicalLocations": [{ "index": 0 }]
             }
           ]
         },

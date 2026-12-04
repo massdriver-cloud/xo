@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 )
 
 // PredicateType is the Massdriver compliance predicate type.
@@ -149,7 +150,7 @@ func pruneRun(run sarifRun) Run {
 	out := Run{Tool: Tool{Driver: Driver{Name: d.Name, Version: version}}, Results: []Result{}}
 	for _, rule := range d.Rules {
 		if rule.ID != "" {
-			out.Tool.Driver.Rules = append(out.Tool.Driver.Rules, Rule{ID: rule.ID, Properties: severityOf(rule.Properties)})
+			out.Tool.Driver.Rules = append(out.Tool.Driver.Rules, Rule{ID: rule.ID, HelpURI: webURL(rule.HelpURI), Properties: severityOf(rule.Properties)})
 		}
 	}
 	for _, r := range run.Results {
@@ -174,11 +175,25 @@ func pruneResult(run sarifRun, r sarifResult) Result {
 	}
 	out.Level = run.level(r, out.Kind, rule)
 	for _, loc := range r.Locations {
+		var l Location
 		if pl := loc.PhysicalLocation; pl != nil && pl.ArtifactLocation != nil && pl.ArtifactLocation.URI != "" {
-			l := Location{PhysicalLocation: PhysicalLocation{ArtifactLocation: ArtifactLocation{URI: pl.ArtifactLocation.URI}}}
+			l.PhysicalLocation = &PhysicalLocation{ArtifactLocation: ArtifactLocation{URI: pl.ArtifactLocation.URI}}
 			if pl.Region != nil && pl.Region.StartLine > 0 {
 				l.PhysicalLocation.Region = &Region{StartLine: pl.Region.StartLine}
+				if pl.Region.EndLine >= pl.Region.StartLine {
+					l.PhysicalLocation.Region.EndLine = pl.Region.EndLine
+				}
 			}
+		}
+		for _, ll := range loc.LogicalLocations {
+			if ll.Name == "" && ll.FullyQualifiedName == "" && ll.Index != nil && *ll.Index >= 0 && *ll.Index < len(run.LogicalLocations) {
+				ll = run.LogicalLocations[*ll.Index]
+			}
+			if ll.Name != "" || ll.FullyQualifiedName != "" {
+				l.LogicalLocations = append(l.LogicalLocations, LogicalLocation{Name: ll.Name, FullyQualifiedName: ll.FullyQualifiedName, Kind: ll.Kind})
+			}
+		}
+		if l.PhysicalLocation != nil || len(l.LogicalLocations) > 0 {
 			out.Locations = append(out.Locations, l)
 		}
 	}
@@ -263,4 +278,14 @@ func severityOf(props map[string]json.RawMessage) *Properties {
 		return &Properties{SecuritySeverity: json.RawMessage(v)}
 	}
 	return nil
+}
+
+// webURL returns uri when it is an http or https URL, and "" otherwise, so
+// that a link shown to a person can't run script.
+func webURL(uri string) string {
+	u, err := url.Parse(uri)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return ""
+	}
+	return uri
 }

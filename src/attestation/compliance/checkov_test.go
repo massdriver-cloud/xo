@@ -31,15 +31,22 @@ func TestFromCheckovJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"Checkov","version":"3.2.0","rules":[` +
-		`{"id":"CKV_AWS_157"},{"id":"CKV_AWS_293","properties":{"security-severity":"6.9"}},{"id":"CKV_AWS_118"},{"id":"CKV_AWS_16"}]}},"results":[` +
+		`{"id":"CKV_AWS_157"},` +
+		`{"id":"CKV_AWS_293","helpUri":"https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-general-policies/bc-aws-293","properties":{"security-severity":"6.9"}},` +
+		`{"id":"CKV_AWS_118"},` +
+		`{"id":"CKV_AWS_16","helpUri":"https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-general-policies/general-4"}]}},"results":[` +
 		`{"ruleId":"CKV_AWS_157","kind":"fail","level":"error","message":{"text":"Ensure that RDS instances have Multi-AZ enabled"},` +
-		`"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/main.tf"},"region":{"startLine":38}}}]},` +
+		`"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/main.tf"},"region":{"startLine":38,"endLine":45}},` +
+		`"logicalLocations":[{"fullyQualifiedName":"aws_db_instance.main","kind":"resource"}]}]},` +
 		`{"ruleId":"CKV_AWS_293","kind":"fail","level":"warning","message":{"text":"Deletion protection is off"},` +
-		`"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/my%20module/db.tf"},"region":{"startLine":1}}}]},` +
+		`"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/my%20module/db.tf"},"region":{"startLine":1}},` +
+		`"logicalLocations":[{"fullyQualifiedName":"module.db.aws_db_instance.this[0]","kind":"resource"}]}]},` +
 		`{"ruleId":"CKV_AWS_118","kind":"fail","level":"warning","message":{"text":"Ensure that enhanced monitoring is enabled for Amazon RDS instances"},` +
-		`"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/main.tf"},"region":{"startLine":38}}}],"suppressions":[{"kind":"inSource"}]},` +
+		`"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/main.tf"},"region":{"startLine":38,"endLine":45}},` +
+		`"logicalLocations":[{"fullyQualifiedName":"aws_db_instance.main","kind":"resource"}]}],"suppressions":[{"kind":"inSource"}]},` +
 		`{"ruleId":"CKV_AWS_16","kind":"pass","level":"none","message":{"text":"Ensure all data stored in the RDS is securely encrypted at rest"},` +
-		`"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/main.tf"},"region":{"startLine":38}}}]}]}]}`
+		`"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/main.tf"},"region":{"startLine":38,"endLine":45}},` +
+		`"logicalLocations":[{"fullyQualifiedName":"aws_db_instance.main","kind":"resource"}]}]}]}]}`
 	if string(got) != want {
 		t.Errorf("SARIF:\ngot  %s\nwant %s", got, want)
 	}

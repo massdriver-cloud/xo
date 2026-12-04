@@ -55,6 +55,8 @@
         "repo_file_path": "/src/my module/db.tf",
         "file_line_range": [0, 0],
         "resource": "module.db.aws_db_instance.this",
+        "resource_address": "module.db.aws_db_instance.this[0]",
+        "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-general-policies/bc-aws-293",
         "severity": "MEDIUM",
         "short_description": "Deletion protection is off",
         "vulnerability_details": null
