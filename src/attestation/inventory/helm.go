@@ -85,7 +85,7 @@ func helmComponent(obj k8sObject, raw []byte, uids map[string]string, namespace 
 	c := Component{
 		Type:       TypePlatform,
 		Name:       address,
-		Properties: properties(PropType, obj.APIVersion+" "+obj.Kind, PropAddress, address),
+		Properties: properties(PropType, groupKind(obj.APIVersion, obj.Kind), PropAddress, address),
 	}
 	if group(obj.APIVersion) == "" && (obj.Kind == "ConfigMap" || obj.Kind == "Secret") {
 		c.Type = TypeData
@@ -129,6 +129,16 @@ func liveUIDs(live []byte) (map[string]string, error) {
 // may return a different version of the same object than the chart wrote.
 func objectKey(apiVersion, kind, namespace, name string) string {
 	return group(apiVersion) + "/" + kind + "/" + namespace + "/" + name
+}
+
+// groupKind names an object's type by its apiVersion without the version,
+// "apps/Deployment", or "Service" for the core group. The version is the
+// schema the chart was written against, and the same object is served in each.
+func groupKind(apiVersion, kind string) string {
+	if g := group(apiVersion); g != "" {
+		return g + "/" + kind
+	}
+	return kind
 }
 
 func group(apiVersion string) string {

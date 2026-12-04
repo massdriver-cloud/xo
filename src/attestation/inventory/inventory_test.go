@@ -147,15 +147,15 @@ stringData:
 	}
 	want := []inventory.Component{
 		{Type: "platform", BOMRef: "k8s:uid:uid-deploy", Name: "production/my-app",
-			Properties: props("massdriver:iac:type", "apps/v1 Deployment", "massdriver:iac:address", "production/my-app")},
+			Properties: props("massdriver:iac:type", "apps/Deployment", "massdriver:iac:address", "production/my-app")},
 		{Type: "platform", Name: "production/my-app",
-			Properties: props("massdriver:iac:type", "v1 Service", "massdriver:iac:address", "production/my-app")},
+			Properties: props("massdriver:iac:type", "Service", "massdriver:iac:address", "production/my-app")},
 		{Type: "platform", BOMRef: "k8s:uid:uid-role", Name: "reader",
-			Properties: props("massdriver:iac:type", "rbac.authorization.k8s.io/v1 ClusterRole", "massdriver:iac:address", "reader")},
+			Properties: props("massdriver:iac:type", "rbac.authorization.k8s.io/ClusterRole", "massdriver:iac:address", "reader")},
 		{Type: "data", Name: "default/settings",
-			Properties: props("massdriver:iac:type", "v1 ConfigMap", "massdriver:iac:address", "default/settings")},
+			Properties: props("massdriver:iac:type", "ConfigMap", "massdriver:iac:address", "default/settings")},
 		{Type: "data", BOMRef: "k8s:uid:uid-secret", Name: "production/creds",
-			Properties: props("massdriver:iac:type", "v1 Secret", "massdriver:iac:address", "production/creds")},
+			Properties: props("massdriver:iac:type", "Secret", "massdriver:iac:address", "production/creds")},
 	}
 	if !reflect.DeepEqual(withoutHashes(got), want) {
 		t.Errorf("got  %+v\nwant %+v", withoutHashes(got), want)
