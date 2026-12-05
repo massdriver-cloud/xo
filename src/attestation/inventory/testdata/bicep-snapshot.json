@@ -1,0 +1,30 @@
+{
+  "predictedResources": [
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/azure-staging-xxxx/providers/Microsoft.Storage/storageAccounts/azurestagingxxxx",
+      "type": "Microsoft.Storage/storageAccounts",
+      "name": "azurestagingxxxx",
+      "apiVersion": "2021-04-01",
+      "location": "eastus",
+      "sku": {
+        "name": "PREMIUM_LRS"
+      },
+      "kind": "StorageV2",
+      "tags": {
+        "managed-by": "massdriver",
+        "md-bundle": "azure-storage-account-bicep@0.0.0",
+        "md-component": "xxx",
+        "md-environment": "staging",
+        "md-instance": "azure-staging-xxx",
+        "md-project": "azure",
+        "md-repo": "azure-storage-account-bicep"
+      }
+    }
+  ],
+  "diagnostics": [],
+  "outputs": {
+    "storageAccountId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/azure-staging-xxxx/providers/Microsoft.Storage/storageAccounts/azurestagingxxxx",
+    "storageAccountEndpoint": "[reference('/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/azure-staging-xxxx/providers/Microsoft.Storage/storageAccounts/azurestagingxxxx', '2021-04-01').primaryEndpoints.blob]",
+    "artifactTwo": "[createObject('infrastructure', createObject('ari', '/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/azure-staging-xxxx/providers/Microsoft.Storage/storageAccounts/azurestagingxxxx', 'endpoint', reference('/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/azure-staging-xxxx/providers/Microsoft.Storage/storageAccounts/azurestagingxxxx', '2021-04-01').primaryEndpoints.blob), 'security', createObject(), 'specs', createObject('azure', createObject('region', 'eastus')))]"
+  }
+}
