@@ -1,19 +1,12 @@
 package cmd
 
 import (
-	"cmp"
-	"context"
-	"errors"
-	"fmt"
 	"os"
 	"time"
 
-	"xo/src/attestation"
-	"xo/src/attestation/compliance"
-	"xo/src/attestation/inventory"
+	"xo/src/commands/attestation"
 	"xo/src/telemetry"
 
-	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/otel"
 )
@@ -100,51 +93,15 @@ func runAttestationInventory(cmd *cobra.Command, args []string) error {
 	telemetry.SetSpanAttributes(span)
 	defer span.End()
 
-	tool, _ := cmd.Flags().GetString("tool")
-	toolVersion, _ := cmd.Flags().GetString("tool-version")
-	inputPath, _ := cmd.Flags().GetString("input")
-	objectsPath, _ := cmd.Flags().GetString("objects")
-	snapshotPath, _ := cmd.Flags().GetString("snapshot")
-	namespace, _ := cmd.Flags().GetString("namespace")
+	opts := attestation.InventoryOptions{Options: attestationOptions(cmd)}
+	opts.Tool, _ = cmd.Flags().GetString("tool")
+	opts.ToolVersion, _ = cmd.Flags().GetString("tool-version")
+	opts.Input, _ = cmd.Flags().GetString("input")
+	opts.Objects, _ = cmd.Flags().GetString("objects")
+	opts.Snapshot, _ = cmd.Flags().GetString("snapshot")
+	opts.Namespace, _ = cmd.Flags().GetString("namespace")
 
-	input, err := os.ReadFile(inputPath)
-	if err != nil {
-		return telemetry.LogError(span, err, "failed to read inventory input")
-	}
-
-	var components []inventory.Component
-	switch tool {
-	case "opentofu", "terraform":
-		components, err = inventory.FromTerraformShow(input)
-	case "helm":
-		var objects []byte
-		if objectsPath != "" {
-			if objects, err = os.ReadFile(objectsPath); err != nil {
-				return telemetry.LogError(span, err, "failed to read helm objects")
-			}
-		}
-		components, err = inventory.FromHelmManifest(input, objects, namespace)
-	case "bicep":
-		var snapshot []byte
-		if snapshotPath != "" {
-			if snapshot, err = os.ReadFile(snapshotPath); err != nil {
-				return telemetry.LogError(span, err, "failed to read bicep snapshot")
-			}
-		}
-		components, err = inventory.FromAzureStack(input, snapshot)
-	default:
-		err = fmt.Errorf("unsupported tool %q: use opentofu, terraform, helm, or bicep", tool)
-	}
-	if err != nil {
-		return telemetry.LogError(span, err, "failed to read inventory")
-	}
-
-	bom := inventory.New(tool, toolVersion, time.Now(), components)
-	summary := fmt.Sprintf("%d resources", len(components))
-	if len(components) == 1 {
-		summary = "1 resource"
-	}
-	if err := attest(ctx, cmd, "Inventory", summary, inventory.PredicateType, bom); err != nil {
+	if err := attestation.RunInventory(ctx, attestation.NewAPI, opts); err != nil {
 		return telemetry.LogError(span, err, "failed to attest to inventory")
 	}
 	return nil
@@ -155,83 +112,21 @@ func runAttestationCompliance(cmd *cobra.Command, args []string) error {
 	telemetry.SetSpanAttributes(span)
 	defer span.End()
 
-	inputPath, _ := cmd.Flags().GetString("input")
-	format, _ := cmd.Flags().GetString("format")
-	report, err := os.ReadFile(inputPath)
-	if err != nil {
-		return telemetry.LogError(span, err, "failed to read compliance report")
-	}
+	opts := attestation.ComplianceOptions{Options: attestationOptions(cmd)}
+	opts.Input, _ = cmd.Flags().GetString("input")
+	opts.Format, _ = cmd.Flags().GetString("format")
+	opts.TerraformDir, _ = cmd.Flags().GetString("terraform-dir")
+	opts.SourceRoot, _ = cmd.Flags().GetString("source-root")
 
-	var predicate compliance.Predicate
-	switch format {
-	case "sarif":
-		predicate, err = compliance.FromSARIF(report)
-	case "checkov":
-		predicate, err = compliance.FromCheckovJSON(report)
-	default:
-		err = fmt.Errorf("unsupported format %q: use sarif or checkov", format)
-	}
-	if err != nil {
-		return telemetry.LogError(span, err, "failed to read compliance report")
-	}
-
-	if dir, _ := cmd.Flags().GetString("terraform-dir"); dir != "" {
-		root, _ := cmd.Flags().GetString("source-root")
-		located, err := predicate.LocateTerraform(dir, cmp.Or(root, dir))
-		if err != nil {
-			log.Warn().Err(err).Msg("Could not find the Terraform files of compliance results")
-		} else {
-			log.Debug().Msgf("found the Terraform files of %d compliance results", located)
-		}
-	}
-
-	s := predicate.Summary
-	summary := fmt.Sprintf("%d passed, %d failed, %d skipped", s.Passed, s.Failed, s.Skipped)
-	if err := attest(ctx, cmd, "Compliance", summary, compliance.PredicateType, predicate); err != nil {
+	if err := attestation.RunCompliance(ctx, attestation.NewAPI, opts); err != nil {
 		return telemetry.LogError(span, err, "failed to attest to compliance scan")
 	}
 	return nil
 }
 
-// attest builds a statement about the step, pushes it, and logs what kind of
-// attestation it was with summary. Failing to reach Massdriver, or
-// Massdriver rejecting the attestation, only logs a warning: a Massdriver
-// that predates attestations must not fail the deployment.
-func attest(ctx context.Context, cmd *cobra.Command, kind, summary, predicateType string, predicate any) error {
-	step, _ := cmd.Flags().GetString("step")
-	timeout, _ := cmd.Flags().GetDuration("timeout")
-	if step == "" {
-		return errors.New("a step is required: set --step or MASSDRIVER_STEP_PATH")
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	if err := publish(ctx, step, predicateType, predicate); err != nil {
-		log.Warn().Err(err).Msgf("%s attestation skipped", kind)
-		return nil
-	}
-	log.Info().Msgf("%s attested: %s", kind, summary)
-	return nil
-}
-
-func publish(ctx context.Context, step, predicateType string, predicate any) error {
-	publisher, err := attestation.NewPublisher()
-	if err != nil {
-		return err
-	}
-	subject, err := publisher.Subject(ctx, step)
-	if err != nil {
-		return err
-	}
-	stmt, err := attestation.NewStatement(subject, predicateType, predicate)
-	if err != nil {
-		return err
-	}
-
-	digest, err := publisher.Push(ctx, step, stmt)
-	if err != nil {
-		return err
-	}
-	log.Debug().Msgf("pushed attestation %s for step %s", digest, step)
-	return nil
+func attestationOptions(cmd *cobra.Command) attestation.Options {
+	var opts attestation.Options
+	opts.Step, _ = cmd.Flags().GetString("step")
+	opts.Timeout, _ = cmd.Flags().GetDuration("timeout")
+	return opts
 }
