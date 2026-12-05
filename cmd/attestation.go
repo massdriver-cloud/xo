@@ -52,10 +52,10 @@ var attestationComplianceCmd = &cobra.Command{
   checkov  output of 'checkov -o json', which also lists passed checks;
            run Checkov without --quiet, which leaves out passed and skipped checks
 
---terraform-dir is the root module of a Terraform or OpenTofu step, after
-'init'. Each result about a resource, by its address, is pointed at the file
-and lines that declare the resource, relative to --source-root. Use it for
-scanners that report plan files, which report each result in the plan.
+Run it in the step's directory. File paths are given relative to the bundle,
+such as src/main.tf. For a Terraform or OpenTofu step, after 'init', each
+result about a resource, by its address, is pointed at the file and lines
+that declare the resource, since scanners of plan files report the plan.
 
 The attestation holds a summary of the report's results and the report as
 SARIF, pruned to each result's rule, kind, level, message, file, lines,
@@ -83,8 +83,6 @@ func init() {
 	attestationCmd.AddCommand(attestationComplianceCmd)
 	attestationComplianceCmd.Flags().StringP("input", "i", "", "File with the scanner's report")
 	attestationComplianceCmd.Flags().StringP("format", "f", "sarif", "Format of the report: sarif or checkov")
-	attestationComplianceCmd.Flags().String("terraform-dir", "", "Root module to find each resource's declaration in")
-	attestationComplianceCmd.Flags().String("source-root", "", "Directory files are given relative to (defaults to --terraform-dir)")
 	_ = attestationComplianceCmd.MarkFlagRequired("input")
 }
 
@@ -115,8 +113,11 @@ func runAttestationCompliance(cmd *cobra.Command, args []string) error {
 	opts := attestation.ComplianceOptions{Options: attestationOptions(cmd)}
 	opts.Input, _ = cmd.Flags().GetString("input")
 	opts.Format, _ = cmd.Flags().GetString("format")
-	opts.TerraformDir, _ = cmd.Flags().GetString("terraform-dir")
-	opts.SourceRoot, _ = cmd.Flags().GetString("source-root")
+	dir, err := os.Getwd()
+	if err != nil {
+		return telemetry.LogError(span, err, "failed to read the working directory")
+	}
+	opts.Dir = dir
 
 	if err := attestation.RunCompliance(ctx, attestation.NewAPI, opts); err != nil {
 		return telemetry.LogError(span, err, "failed to attest to compliance scan")

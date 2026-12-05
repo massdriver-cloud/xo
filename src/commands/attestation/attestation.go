@@ -2,11 +2,11 @@
 package attestation
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	attest "xo/src/attestation"
@@ -61,10 +61,10 @@ type ComplianceOptions struct {
 	// Input is the path of the scanner's report.
 	Input  string
 	Format string
-	// TerraformDir is the root module to locate results in, and may be "".
-	TerraformDir string
-	// SourceRoot is what located files are relative to, TerraformDir if "".
-	SourceRoot string
+	// Dir is the step's directory, which by the provisioner spec is a
+	// subdirectory of the bundle, and for Terraform and OpenTofu is the root
+	// module.
+	Dir string
 }
 
 // RunInventory attests to the resources a step manages.
@@ -132,13 +132,11 @@ func RunCompliance(ctx context.Context, newAPI func() (API, error), opts Complia
 		return err
 	}
 
-	if opts.TerraformDir != "" {
-		located, err := predicate.LocateTerraform(opts.TerraformDir, cmp.Or(opts.SourceRoot, opts.TerraformDir))
-		if err != nil {
-			log.Warn().Err(err).Msg("Could not find the Terraform files of compliance results")
-		} else {
-			log.Debug().Msgf("found the Terraform files of %d compliance results", located)
-		}
+	located, err := predicate.LocateTerraform(opts.Dir, filepath.Dir(opts.Dir))
+	if err != nil {
+		log.Warn().Err(err).Msg("Could not find the Terraform files of compliance results")
+	} else {
+		log.Debug().Msgf("found the Terraform files of %d compliance results", located)
 	}
 
 	s := predicate.Summary

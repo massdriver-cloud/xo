@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -49,6 +50,14 @@ func (f *fakeAPI) newAPI() (attestation.API, error) { return f, nil }
 
 func options() attestation.Options {
 	return attestation.Options{Step: "src", Timeout: 30 * time.Second}
+}
+
+// stepDir returns a step directory, src, in a new bundle.
+func stepDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "src")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+	return dir
 }
 
 func writeFile(t *testing.T, content string) string {
@@ -119,7 +128,7 @@ func TestRunCompliance_Pruned(t *testing.T) {
 	report := writeFile(t, `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"checkov","version":"3.2.0"}},"results":[{"ruleId":"CKV_AWS_157","level":"error","message":{"text":"not multi-AZ"},`+
 		`"locations":[{"physicalLocation":{"artifactLocation":{"uri":"main.tf"},"region":{"startLine":3,"snippet":{"text":"password = hunter2"}}}}]}]}]}`)
 
-	require.NoError(t, attestation.RunCompliance(t.Context(), api.newAPI, attestation.ComplianceOptions{Options: options(), Format: "sarif", Input: report}))
+	require.NoError(t, attestation.RunCompliance(t.Context(), api.newAPI, attestation.ComplianceOptions{Options: options(), Format: "sarif", Input: report, Dir: stepDir(t)}))
 
 	require.Equal(t, "https://massdriver.cloud/attestations/compliance/v1", api.pushed[0].PredicateType)
 	var p struct {
@@ -140,7 +149,7 @@ func TestRunCompliance_Checkov(t *testing.T) {
 		`"failed_checks":[{"check_id":"CKV_AWS_157","check_name":"multi-AZ","check_result":{"result":"FAILED"},"repo_file_path":"/main.tf","file_line_range":[1,4]}],`+
 		`"skipped_checks":[]},"summary":{"checkov_version":"3.2.0"}}`)
 
-	require.NoError(t, attestation.RunCompliance(t.Context(), api.newAPI, attestation.ComplianceOptions{Options: options(), Format: "checkov", Input: report}))
+	require.NoError(t, attestation.RunCompliance(t.Context(), api.newAPI, attestation.ComplianceOptions{Options: options(), Format: "checkov", Input: report, Dir: stepDir(t)}))
 
 	var p struct {
 		Scanners []map[string]string `json:"scanners"`
@@ -150,6 +159,45 @@ func TestRunCompliance_Checkov(t *testing.T) {
 	require.Equal(t, []map[string]string{{"name": "Checkov", "version": "3.2.0", "source": "checkov-json"}}, p.Scanners)
 	require.Equal(t, float64(1), p.Summary["passed"])
 	require.Equal(t, float64(1), p.Summary["failed"])
+}
+
+func TestRunCompliance_LocatesTerraform(t *testing.T) {
+	api := &fakeAPI{}
+	dir := stepDir(t)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.tf"), []byte("resource \"aws_s3_bucket\" \"logs\" {\n  bucket = \"logs\"\n}\n"), 0o600))
+	report := writeFile(t, `{"check_type":"terraform_plan","results":{"failed_checks":[`+
+		`{"check_id":"CKV_AWS_18","check_name":"access logging","check_result":{"result":"FAILED"},"repo_file_path":"/tfplan.json","file_line_range":[40,60],"resource_address":"aws_s3_bucket.logs"},`+
+		`{"check_id":"CKV_AWS_41","check_name":"no hardcoded keys","check_result":{"result":"FAILED"},"repo_file_path":"/tfplan.json","file_line_range":[1,9],"resource_address":"aws.default"}`+
+		`]},"summary":{"checkov_version":"3.2.0"}}`)
+
+	require.NoError(t, attestation.RunCompliance(t.Context(), api.newAPI, attestation.ComplianceOptions{Options: options(), Format: "checkov", Input: report, Dir: dir}))
+
+	var p struct {
+		Results struct {
+			Runs []struct {
+				Results []struct {
+					Locations []struct {
+						PhysicalLocation struct {
+							ArtifactLocation struct {
+								URI string `json:"uri"`
+							} `json:"artifactLocation"`
+							Region struct {
+								StartLine int `json:"startLine"`
+								EndLine   int `json:"endLine"`
+							} `json:"region"`
+						} `json:"physicalLocation"`
+					} `json:"locations"`
+				} `json:"results"`
+			} `json:"runs"`
+		} `json:"results"`
+	}
+	predicate(t, api, &p)
+	var got []string
+	for _, r := range p.Results.Runs[0].Results {
+		pl := r.Locations[0].PhysicalLocation
+		got = append(got, fmt.Sprintf("%s:%d-%d", pl.ArtifactLocation.URI, pl.Region.StartLine, pl.Region.EndLine))
+	}
+	require.Equal(t, []string{"src/main.tf:1-3", "tfplan.json:1-9"}, got)
 }
 
 func TestRunCompliance_InvalidInput(t *testing.T) {
@@ -177,7 +225,7 @@ func TestRunCompliance_PublishFailureWarns(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			logs := captureLogs(t)
-			require.NoError(t, attestation.RunCompliance(t.Context(), newAPI, attestation.ComplianceOptions{Options: options(), Format: "sarif", Input: report}))
+			require.NoError(t, attestation.RunCompliance(t.Context(), newAPI, attestation.ComplianceOptions{Options: options(), Format: "sarif", Input: report, Dir: stepDir(t)}))
 			require.Contains(t, logs.String(), `"message":"Compliance attestation skipped"`)
 			require.NotContains(t, logs.String(), "attested")
 		})
@@ -187,7 +235,7 @@ func TestRunCompliance_PublishFailureWarns(t *testing.T) {
 func TestRunCompliance_PublishTimeoutWarns(t *testing.T) {
 	api := &fakeAPI{block: true}
 	report := writeFile(t, `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"checkov"}},"results":[]}]}`)
-	opts := attestation.ComplianceOptions{Options: attestation.Options{Step: "src", Timeout: 50 * time.Millisecond}, Format: "sarif", Input: report}
+	opts := attestation.ComplianceOptions{Options: attestation.Options{Step: "src", Timeout: 50 * time.Millisecond}, Format: "sarif", Input: report, Dir: stepDir(t)}
 
 	start := time.Now()
 	require.NoError(t, attestation.RunCompliance(t.Context(), api.newAPI, opts))
