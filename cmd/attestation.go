@@ -140,8 +140,11 @@ func runAttestationInventory(cmd *cobra.Command, args []string) error {
 	}
 
 	bom := inventory.New(tool, toolVersion, time.Now(), components)
-	log.Info().Msgf("attesting to %d resources managed by %s", len(components), tool)
-	if err := attest(ctx, cmd, inventory.PredicateType, bom); err != nil {
+	summary := fmt.Sprintf("%d resources", len(components))
+	if len(components) == 1 {
+		summary = "1 resource"
+	}
+	if err := attest(ctx, cmd, "Inventory", summary, inventory.PredicateType, bom); err != nil {
 		return telemetry.LogError(span, err, "failed to attest to inventory")
 	}
 	return nil
@@ -176,24 +179,25 @@ func runAttestationCompliance(cmd *cobra.Command, args []string) error {
 		root, _ := cmd.Flags().GetString("source-root")
 		located, err := predicate.LocateTerraform(dir, cmp.Or(root, dir))
 		if err != nil {
-			log.Warn().Err(err).Msg("could not find where resources are declared")
+			log.Warn().Err(err).Msg("Could not find the Terraform files of compliance results")
 		} else {
-			log.Info().Msgf("found the declarations of the resources of %d results", located)
+			log.Debug().Msgf("found the Terraform files of %d compliance results", located)
 		}
 	}
 
 	s := predicate.Summary
-	log.Info().Msgf("attesting to compliance scan: %d passed, %d failed, %d skipped", s.Passed, s.Failed, s.Skipped)
-	if err := attest(ctx, cmd, compliance.PredicateType, predicate); err != nil {
+	summary := fmt.Sprintf("%d passed, %d failed, %d skipped", s.Passed, s.Failed, s.Skipped)
+	if err := attest(ctx, cmd, "Compliance", summary, compliance.PredicateType, predicate); err != nil {
 		return telemetry.LogError(span, err, "failed to attest to compliance scan")
 	}
 	return nil
 }
 
-// attest builds a statement about the step and pushes it. Failing to reach
-// Massdriver, or Massdriver rejecting the attestation, only logs a warning: a
-// Massdriver that predates attestations must not fail the deployment.
-func attest(ctx context.Context, cmd *cobra.Command, predicateType string, predicate any) error {
+// attest builds a statement about the step, pushes it, and logs what kind of
+// attestation it was with summary. Failing to reach Massdriver, or
+// Massdriver rejecting the attestation, only logs a warning: a Massdriver
+// that predates attestations must not fail the deployment.
+func attest(ctx context.Context, cmd *cobra.Command, kind, summary, predicateType string, predicate any) error {
 	step, _ := cmd.Flags().GetString("step")
 	timeout, _ := cmd.Flags().GetDuration("timeout")
 	if step == "" {
@@ -203,8 +207,10 @@ func attest(ctx context.Context, cmd *cobra.Command, predicateType string, predi
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := publish(ctx, step, predicateType, predicate); err != nil {
-		log.Warn().Err(err).Msgf("skipping %s attestation for step %s", predicateType, step)
+		log.Warn().Err(err).Msgf("%s attestation skipped", kind)
+		return nil
 	}
+	log.Info().Msgf("%s attested: %s", kind, summary)
 	return nil
 }
 
@@ -226,6 +232,6 @@ func publish(ctx context.Context, step, predicateType string, predicate any) err
 	if err != nil {
 		return err
 	}
-	log.Info().Msgf("pushed attestation %s for step %s", digest, step)
+	log.Debug().Msgf("pushed attestation %s for step %s", digest, step)
 	return nil
 }
