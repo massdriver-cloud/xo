@@ -35,9 +35,13 @@ them as a CycloneDX bill of materials.
   helm                 output of 'helm get manifest'
   bicep                output of 'az stack <scope> create' or 'az stack <scope> show'
 
+Each resource's bom-ref is its cloud ID. For opentofu and terraform, xo reads
+it only from providers it knows the cloud ID attribute of, such as an AWS
+resource's arn, and leaves it out for other resources.
+
 For helm, --objects is the release's objects as the cluster holds them, for
-example the output of 'kubectl get -f <manifest> -o json', so each object is
-identified by its uid.
+example the output of 'kubectl get -f <manifest> -o json', so objects that are
+cluster-scoped aren't given the release namespace.
 
 For bicep, --snapshot is the output of 'bicep snapshot' for the template and
 parameters the stack was deployed with, so each resource's configuration is
@@ -71,7 +75,6 @@ values from the plan.`,
 func init() {
 	rootCmd.AddCommand(attestationCmd)
 	attestationCmd.PersistentFlags().StringP("step", "s", os.Getenv("MASSDRIVER_STEP_PATH"), "Bundle step the attestation is about (defaults to MASSDRIVER_STEP_PATH)")
-	attestationCmd.PersistentFlags().StringP("output", "o", "", "Write the statement to this file instead of pushing it")
 	attestationCmd.PersistentFlags().Duration("timeout", 30*time.Second, "Time allowed for talking to Massdriver")
 
 	attestationCmd.AddCommand(attestationInventoryCmd)
@@ -187,13 +190,11 @@ func runAttestationCompliance(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// attest builds a statement about the step and pushes it, or writes it to
-// --output. Failing to reach Massdriver, or Massdriver rejecting the
-// attestation, only logs a warning: a Massdriver that predates attestations
-// must not fail the deployment.
+// attest builds a statement about the step and pushes it. Failing to reach
+// Massdriver, or Massdriver rejecting the attestation, only logs a warning: a
+// Massdriver that predates attestations must not fail the deployment.
 func attest(ctx context.Context, cmd *cobra.Command, predicateType string, predicate any) error {
 	step, _ := cmd.Flags().GetString("step")
-	output, _ := cmd.Flags().GetString("output")
 	timeout, _ := cmd.Flags().GetDuration("timeout")
 	if step == "" {
 		return errors.New("a step is required: set --step or MASSDRIVER_STEP_PATH")
@@ -201,13 +202,13 @@ func attest(ctx context.Context, cmd *cobra.Command, predicateType string, predi
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if err := publish(ctx, step, output, predicateType, predicate); err != nil {
+	if err := publish(ctx, step, predicateType, predicate); err != nil {
 		log.Warn().Err(err).Msgf("skipping %s attestation for step %s", predicateType, step)
 	}
 	return nil
 }
 
-func publish(ctx context.Context, step, output, predicateType string, predicate any) error {
+func publish(ctx context.Context, step, predicateType string, predicate any) error {
 	publisher, err := attestation.NewPublisher()
 	if err != nil {
 		return err
@@ -221,13 +222,6 @@ func publish(ctx context.Context, step, output, predicateType string, predicate 
 		return err
 	}
 
-	if output != "" {
-		if err := attestation.WriteFile(output, stmt); err != nil {
-			return err
-		}
-		log.Info().Msgf("wrote attestation to %s", output)
-		return nil
-	}
 	digest, err := publisher.Push(ctx, step, stmt)
 	if err != nil {
 		return err

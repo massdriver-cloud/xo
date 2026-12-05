@@ -17,23 +17,24 @@ type k8sObject struct {
 	Metadata   struct {
 		Name      string `json:"name"`
 		Namespace string `json:"namespace"`
-		UID       string `json:"uid"`
 	} `json:"metadata"`
 }
 
 // FromHelmManifest reads the objects in `helm get manifest` output, one
 // component per object.
 //
-// live is the same objects as the cluster holds them, for example
-// `kubectl get -f <manifest> -o json` output, and may be nil. An object's
-// bom-ref is its uid in the cluster, as "k8s:uid:<uid>", and is left out
-// when live has no such object. namespace is the release namespace, used for
-// objects whose manifest sets none unless live shows they are cluster-scoped.
+// An object's bom-ref is its group, kind, namespace and name, such as
+// "apps/Deployment:production/my-app", since that is how it is found in the
+// cluster. namespace is the release namespace, which Helm gives objects whose
+// manifest sets none. A manifest doesn't say whether an object is
+// cluster-scoped, so live is the same objects as the cluster holds them, for
+// example `kubectl get -f <manifest> -o json` output, and an object live
+// holds with no namespace keeps none. live may be nil.
 //
-// The hash covers the object as rendered, Secrets included, since the live
-// object also holds fields the cluster sets and changes.
+// The hash covers the object as rendered, since the live object also holds
+// fields the cluster sets and changes.
 func FromHelmManifest(manifest, live []byte, namespace string) ([]Component, error) {
-	uids, err := liveUIDs(live)
+	clusterScoped, err := liveClusterScoped(live)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +60,7 @@ func FromHelmManifest(manifest, live []byte, namespace string) ([]Component, err
 		if obj.Kind == "" || obj.Metadata.Name == "" {
 			continue
 		}
-		c, err := helmComponent(obj, raw, uids, namespace)
+		c, err := helmComponent(obj, raw, clusterScoped, namespace)
 		if err != nil {
 			return nil, err
 		}
@@ -67,31 +68,21 @@ func FromHelmManifest(manifest, live []byte, namespace string) ([]Component, err
 	}
 }
 
-func helmComponent(obj k8sObject, raw []byte, uids map[string]string, namespace string) (Component, error) {
-	ns, uid := obj.Metadata.Namespace, ""
-	if ns != "" {
-		uid = uids[objectKey(obj.APIVersion, obj.Kind, ns, obj.Metadata.Name)]
-	} else if u, ok := uids[objectKey(obj.APIVersion, obj.Kind, "", obj.Metadata.Name)]; ok {
-		uid = u
-	} else {
+func helmComponent(obj k8sObject, raw []byte, clusterScoped map[string]bool, namespace string) (Component, error) {
+	ns := obj.Metadata.Namespace
+	if ns == "" && !clusterScoped[objectKey(obj.APIVersion, obj.Kind, obj.Metadata.Name)] {
 		ns = namespace
-		uid = uids[objectKey(obj.APIVersion, obj.Kind, ns, obj.Metadata.Name)]
 	}
 
-	address := obj.Metadata.Name
-	if ns != "" {
-		address = ns + "/" + address
-	}
+	address := k8sAddress(ns, obj.Metadata.Name)
 	c := Component{
 		Type:       TypePlatform,
+		BOMRef:     k8sID(obj.APIVersion, obj.Kind, ns, obj.Metadata.Name),
 		Name:       address,
 		Properties: properties(PropType, groupKind(obj.APIVersion, obj.Kind), PropAddress, address),
 	}
 	if group(obj.APIVersion) == "" && (obj.Kind == "ConfigMap" || obj.Kind == "Secret") {
 		c.Type = TypeData
-	}
-	if uid != "" {
-		c.BOMRef = "k8s:uid:" + uid
 	}
 	var err error
 	if c.Hashes, err = ConfigHash(json.RawMessage(raw)); err != nil {
@@ -100,11 +91,12 @@ func helmComponent(obj k8sObject, raw []byte, uids map[string]string, namespace 
 	return c, nil
 }
 
-// liveUIDs maps each live object to its uid. live is one object or a List.
-func liveUIDs(live []byte) (map[string]string, error) {
-	uids := map[string]string{}
+// liveClusterScoped returns the objects in live that have no namespace. live
+// is one object or a List.
+func liveClusterScoped(live []byte) (map[string]bool, error) {
+	clusterScoped := map[string]bool{}
 	if len(bytes.TrimSpace(live)) == 0 {
-		return uids, nil
+		return clusterScoped, nil
 	}
 	var list struct {
 		k8sObject
@@ -118,17 +110,30 @@ func liveUIDs(live []byte) (map[string]string, error) {
 		objects = []k8sObject{list.k8sObject}
 	}
 	for _, o := range objects {
-		if o.Metadata.UID != "" {
-			uids[objectKey(o.APIVersion, o.Kind, o.Metadata.Namespace, o.Metadata.Name)] = o.Metadata.UID
+		if o.Metadata.Namespace == "" && o.Metadata.Name != "" {
+			clusterScoped[objectKey(o.APIVersion, o.Kind, o.Metadata.Name)] = true
 		}
 	}
-	return uids, nil
+	return clusterScoped, nil
 }
 
 // objectKey identifies an object by group, not version, since the cluster
 // may return a different version of the same object than the chart wrote.
-func objectKey(apiVersion, kind, namespace, name string) string {
-	return group(apiVersion) + "/" + kind + "/" + namespace + "/" + name
+func objectKey(apiVersion, kind, name string) string {
+	return group(apiVersion) + "/" + kind + "/" + name
+}
+
+// k8sID identifies an object by its type and address, joined by ":", which
+// no group, kind, namespace or name holds.
+func k8sID(apiVersion, kind, namespace, name string) string {
+	return groupKind(apiVersion, kind) + ":" + k8sAddress(namespace, name)
+}
+
+func k8sAddress(namespace, name string) string {
+	if namespace == "" {
+		return name
+	}
+	return namespace + "/" + name
 }
 
 // groupKind names an object's type by its apiVersion without the version,

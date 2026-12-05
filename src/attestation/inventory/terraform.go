@@ -30,10 +30,10 @@ type tfResource struct {
 // FromTerraformShow reads the managed resources in `terraform show -json` or
 // `tofu show -json` output, one component per resource instance.
 //
-// The bom-ref is the resource's `arn` when it has one, and its `id`
-// otherwise. The name is the resource's address within its module, for
+// The bom-ref is the resource's cloud ID, from the attribute its provider
+// keeps it in, and is left out for a resource that has none, such as one
+// that only configures another. The name is the resource's address within its module, for
 // example `aws_iam_role.task["worker"]`, and the full address is a property.
-// The hash covers all of the resource's values, sensitive ones included.
 func FromTerraformShow(data []byte) ([]Component, error) {
 	var show tfShow
 	if err := json.Unmarshal(data, &show); err != nil {
@@ -79,18 +79,11 @@ func tfComponent(r tfResource) (Component, error) {
 	if len(r.Values) == 0 || string(r.Values) == "null" {
 		return c, nil
 	}
-	var ids struct {
-		ARN any `json:"arn"`
-		ID  any `json:"id"`
-	}
-	if err := json.Unmarshal(r.Values, &ids); err != nil {
+	var values map[string]any
+	if err := json.Unmarshal(r.Values, &values); err != nil {
 		return Component{}, fmt.Errorf("parse values: %w", err)
 	}
-	if arn, ok := ids.ARN.(string); ok && arn != "" {
-		c.BOMRef = arn
-	} else if id, ok := ids.ID.(string); ok {
-		c.BOMRef = id
-	}
+	c.BOMRef = cloudID(r.ProviderName, r.Type, values)
 	if c.Hashes, err = ConfigHash(r.Values); err != nil {
 		return Component{}, err
 	}

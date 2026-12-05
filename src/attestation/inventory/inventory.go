@@ -27,8 +27,8 @@ const (
 	PropType     = "massdriver:iac:type"
 	PropAddress  = "massdriver:iac:address"
 	PropProvider = "massdriver:iac:provider"
-	// PropID holds a resource's ID when another resource in the same BOM has
-	// the same ID, since a bom-ref must be unique.
+	// PropID holds a resource's cloud ID when a resource before it in the
+	// same BOM has the same one, since a bom-ref must be unique.
 	PropID = "massdriver:iac:id"
 )
 
@@ -55,8 +55,8 @@ type Tools struct {
 // Component is one resource, or one tool in [Tools].
 type Component struct {
 	Type string `json:"type"`
-	// BOMRef is the resource's ID from the cloud or Kubernetes, never one
-	// made up.
+	// BOMRef is the resource's cloud ID: the ID the platform that holds it
+	// finds it by.
 	BOMRef     string     `json:"bom-ref,omitempty"`
 	Name       string     `json:"name"`
 	Version    string     `json:"version,omitempty"`
@@ -77,23 +77,22 @@ type Property struct {
 }
 
 // New returns the BOM of components, read at t with tool at version. A
-// bom-ref shared by more than one component is moved to its [PropID]
-// property on each of them.
+// bom-ref that an earlier component has is moved to [PropID], as when a
+// resource that only configures another reports the other's ID.
 func New(tool, version string, t time.Time, components []Component) BOM {
 	if components == nil {
 		components = []Component{}
 	}
-	refs := map[string]int{}
-	for _, c := range components {
-		if c.BOMRef != "" {
-			refs[c.BOMRef]++
-		}
-	}
+	seen := map[string]bool{}
 	for i, c := range components {
-		if refs[c.BOMRef] > 1 {
+		if c.BOMRef == "" {
+			continue
+		}
+		if seen[c.BOMRef] {
 			components[i].Properties = append(components[i].Properties, Property{Name: PropID, Value: c.BOMRef})
 			components[i].BOMRef = ""
 		}
+		seen[c.BOMRef] = true
 	}
 	return BOM{
 		BOMFormat:   "CycloneDX",

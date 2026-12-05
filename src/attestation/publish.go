@@ -3,7 +3,6 @@ package attestation
 import (
 	"context"
 	"fmt"
-	"os"
 
 	"github.com/massdriver-cloud/massdriver-sdk-go/massdriver/provisioning"
 	"github.com/massdriver-cloud/massdriver-sdk-go/massdriver/provisioning/attestations"
@@ -63,13 +62,4 @@ func (p *Publisher) Push(ctx context.Context, step string, stmt *Statement) (str
 		return "", err
 	}
 	return desc.Digest.String(), nil
-}
-
-// WriteFile writes a statement as JSON to path.
-func WriteFile(path string, stmt *Statement) error {
-	content, err := stmt.Marshal()
-	if err != nil {
-		return fmt.Errorf("encode statement: %w", err)
-	}
-	return os.WriteFile(path, content, 0o600)
 }

@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -117,9 +116,9 @@ func pushedStatement(t *testing.T, reg *fakeRegistry, step string) map[string]an
 
 func TestAttestationInventory(t *testing.T) {
 	reg := setupAttestation(t)
-	show := writeTempFile(t, `{"values":{"root_module":{"resources":[{"address":"aws_s3_bucket.logs","mode":"managed","type":"aws_s3_bucket","name":"logs","values":{"id":"logs","arn":"arn:aws:s3:::logs"}}]}}}`)
+	show := writeTempFile(t, `{"values":{"root_module":{"resources":[{"address":"aws_s3_bucket.logs","mode":"managed","type":"aws_s3_bucket","name":"logs","provider_name":"registry.opentofu.org/hashicorp/aws","values":{"id":"logs","arn":"arn:aws:s3:::logs"}}]}}}`)
 
-	rootCmd.SetArgs([]string{"attestation", "inventory", "--step", "src", "--output", "", "--tool", "opentofu", "--tool-version", "1.10.6", "--input", show})
+	rootCmd.SetArgs([]string{"attestation", "inventory", "--step", "src", "--tool", "opentofu", "--tool-version", "1.10.6", "--input", show})
 	require.NoError(t, rootCmd.Execute())
 
 	stmt := pushedStatement(t, reg, "src")
@@ -142,18 +141,16 @@ func TestAttestationInventory(t *testing.T) {
 	require.Len(t, component["hashes"], 1)
 }
 
-func TestAttestationCompliance_Output(t *testing.T) {
+func TestAttestationCompliance_Pruned(t *testing.T) {
 	reg := setupAttestation(t)
 	report := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"checkov","version":"3.2.0"}},"results":[{"ruleId":"CKV_AWS_157","level":"error","message":{"text":"not multi-AZ"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"main.tf"},"region":{"startLine":3,"snippet":{"text":"password = hunter2"}}}}]}]}]}`
 	pruned := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"checkov","version":"3.2.0"}},"results":[{"ruleId":"CKV_AWS_157","kind":"fail","level":"error","message":{"text":"not multi-AZ"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"main.tf"},"region":{"startLine":3}}}]}]}]}`
 	sarif := writeTempFile(t, report)
-	out := t.TempDir() + "/compliance.json"
 
-	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", out, "--format", "sarif", "--input", sarif})
+	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--format", "sarif", "--input", sarif})
 	require.NoError(t, rootCmd.Execute())
-	require.Empty(t, reg.manifests, "--output must not push")
 
-	raw, err := os.ReadFile(out)
+	raw, err := json.Marshal(pushedStatement(t, reg, "src"))
 	require.NoError(t, err)
 	var stmt struct {
 		PredicateType string `json:"predicateType"`
@@ -171,7 +168,7 @@ func TestAttestationCompliance_Output(t *testing.T) {
 func TestAttestation_RequiresStep(t *testing.T) {
 	setupAttestation(t)
 	sarif := writeTempFile(t, `{"version":"2.1.0","runs":[{}]}`)
-	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "", "--output", "", "--format", "sarif", "--input", sarif})
+	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "", "--format", "sarif", "--input", sarif})
 	require.ErrorContains(t, rootCmd.Execute(), "a step is required")
 }
 
@@ -186,22 +183,11 @@ func TestAttestation_PublishFailureWarns(t *testing.T) {
 			reg := setupAttestation(t)
 			reg.status, reg.pushStatus = tc.status, tc.pushStatus
 
-			rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", "", "--format", "sarif", "--input", writeTempFile(t, sarif)})
+			rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--format", "sarif", "--input", writeTempFile(t, sarif)})
 			require.NoError(t, rootCmd.Execute())
 			require.Empty(t, reg.manifests)
 		})
 	}
-}
-
-func TestAttestation_OutputWithoutSubjectWarns(t *testing.T) {
-	reg := setupAttestation(t)
-	reg.status = http.StatusNotFound
-	out := t.TempDir() + "/compliance.json"
-	sarif := writeTempFile(t, `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"checkov"}},"results":[]}]}`)
-
-	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", out, "--format", "sarif", "--input", sarif})
-	require.NoError(t, rootCmd.Execute())
-	require.NoFileExists(t, out)
 }
 
 func TestAttestation_PublishTimeoutWarns(t *testing.T) {
@@ -213,7 +199,7 @@ func TestAttestation_PublishTimeoutWarns(t *testing.T) {
 	t.Setenv("MASSDRIVER_URL", srv.URL)
 
 	sarif := writeTempFile(t, `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"checkov"}},"results":[]}]}`)
-	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", "", "--timeout", "100ms", "--format", "sarif", "--input", sarif})
+	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--timeout", "100ms", "--format", "sarif", "--input", sarif})
 	start := time.Now()
 	require.NoError(t, rootCmd.Execute())
 	require.Less(t, time.Since(start), 5*time.Second)
@@ -222,7 +208,7 @@ func TestAttestation_PublishTimeoutWarns(t *testing.T) {
 func TestAttestation_BadReportFails(t *testing.T) {
 	setupAttestation(t)
 	sarif := writeTempFile(t, `{"version":"1.0.0","runs":[]}`)
-	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", "", "--format", "sarif", "--input", sarif})
+	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--format", "sarif", "--input", sarif})
 	require.Error(t, rootCmd.Execute())
 }
 
@@ -233,7 +219,7 @@ func TestAttestationCompliance_Checkov(t *testing.T) {
 		`"failed_checks":[{"check_id":"CKV_AWS_157","check_name":"multi-AZ","check_result":{"result":"FAILED"},"repo_file_path":"/main.tf","file_line_range":[1,4]}],`+
 		`"skipped_checks":[]},"summary":{"checkov_version":"3.2.0"}}`)
 
-	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", "", "--format", "checkov", "--input", report})
+	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--format", "checkov", "--input", report})
 	require.NoError(t, rootCmd.Execute())
 
 	stmt := pushedStatement(t, reg, "src")
@@ -246,7 +232,7 @@ func TestAttestationCompliance_Checkov(t *testing.T) {
 
 func TestAttestationCompliance_UnknownFormat(t *testing.T) {
 	setupAttestation(t)
-	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--output", "", "--format", "trivy", "--input", writeTempFile(t, `{}`)})
+	rootCmd.SetArgs([]string{"attestation", "compliance", "--step", "src", "--format", "trivy", "--input", writeTempFile(t, `{}`)})
 	require.ErrorContains(t, rootCmd.Execute(), "unsupported format")
 }
 
@@ -255,7 +241,7 @@ func TestAttestationInventory_NoDigestHeader(t *testing.T) {
 	reg.noDigestHeader = true
 	show := writeTempFile(t, `{"values":{"root_module":{"resources":[]}}}`)
 
-	rootCmd.SetArgs([]string{"attestation", "inventory", "--step", "src", "--output", "", "--tool", "opentofu", "--input", show})
+	rootCmd.SetArgs([]string{"attestation", "inventory", "--step", "src", "--tool", "opentofu", "--input", show})
 	require.NoError(t, rootCmd.Execute())
 
 	stmt := pushedStatement(t, reg, "src")
