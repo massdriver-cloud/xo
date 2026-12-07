@@ -132,6 +132,9 @@ func RunCompliance(ctx context.Context, newAPI func() (API, error), opts Complia
 		return err
 	}
 
+	if err := predicate.Relocate(opts.Dir, filepath.Dir(opts.Dir)); err != nil {
+		log.Warn().Err(err).Msg("Could not make compliance result paths relative to the bundle")
+	}
 	located, err := predicate.LocateTerraform(opts.Dir, filepath.Dir(opts.Dir))
 	if err != nil {
 		log.Warn().Err(err).Msg("Could not find the Terraform files of compliance results")

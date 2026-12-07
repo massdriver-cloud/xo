@@ -138,7 +138,7 @@ func TestRunCompliance_Pruned(t *testing.T) {
 	predicate(t, api, &p)
 	require.Equal(t, float64(1), p.Summary["failed"])
 	require.JSONEq(t, `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"checkov","version":"3.2.0"}},"results":[{"ruleId":"CKV_AWS_157","kind":"fail","level":"error","message":{"text":"not multi-AZ"},`+
-		`"locations":[{"physicalLocation":{"artifactLocation":{"uri":"main.tf"},"region":{"startLine":3}}}]}]}]}`, string(p.Results))
+		`"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/main.tf"},"region":{"startLine":3}}}]}]}]}`, string(p.Results))
 	require.Contains(t, logs.String(), `"message":"Compliance attested: 0 passed, 1 failed, 0 skipped"`)
 }
 
@@ -197,7 +197,7 @@ func TestRunCompliance_LocatesTerraform(t *testing.T) {
 		pl := r.Locations[0].PhysicalLocation
 		got = append(got, fmt.Sprintf("%s:%d-%d", pl.ArtifactLocation.URI, pl.Region.StartLine, pl.Region.EndLine))
 	}
-	require.Equal(t, []string{"src/main.tf:1-3", "tfplan.json:1-9"}, got)
+	require.Equal(t, []string{"src/main.tf:1-3", "src/tfplan.json:1-9"}, got)
 }
 
 func TestRunCompliance_InvalidInput(t *testing.T) {
