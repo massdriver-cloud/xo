@@ -218,6 +218,25 @@ func TestFromHelmManifest_NoLiveObjects(t *testing.T) {
 	}
 }
 
+func TestFromHelmManifest_RepeatedKeys(t *testing.T) {
+	manifest := `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+  labels:
+    app: a
+    app: b
+  name: last
+`
+	got, err := inventory.FromHelmManifest([]byte(manifest), nil, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].BOMRef != "ConfigMap:default/last" {
+		t.Errorf("got %+v, want ConfigMap:default/last", got)
+	}
+}
+
 func TestFromAzureStack(t *testing.T) {
 	got, err := inventory.FromAzureStack(read(t, "az-stack.json"), nil)
 	if err != nil {
