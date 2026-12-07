@@ -41,10 +41,17 @@ func FromHelmManifest(manifest, live []byte, namespace string) ([]Component, err
 	dec := yaml.NewDecoder(bytes.NewReader(manifest))
 	components := []Component{}
 	for {
-		var doc map[string]any
-		err := dec.Decode(&doc)
+		var node yaml.Node
+		err := dec.Decode(&node)
 		if errors.Is(err, io.EOF) {
 			return components, nil
+		}
+		if err == nil {
+			keepLastKeys(&node)
+		}
+		var doc map[string]any
+		if err == nil {
+			err = node.Decode(&doc)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("parse helm manifest: %w", err)
@@ -65,6 +72,27 @@ func FromHelmManifest(manifest, live []byte, namespace string) ([]Component, err
 			return nil, err
 		}
 		components = append(components, c)
+	}
+}
+
+// keepLastKeys drops all but the last of each repeated mapping key, as
+// Kubernetes does when it reads a manifest.
+func keepLastKeys(n *yaml.Node) {
+	if n.Kind == yaml.MappingNode {
+		last := map[string]int{}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			last[n.Content[i].Value] = i
+		}
+		content := n.Content[:0]
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if last[n.Content[i].Value] == i {
+				content = append(content, n.Content[i], n.Content[i+1])
+			}
+		}
+		n.Content = content
+	}
+	for _, c := range n.Content {
+		keepLastKeys(c)
 	}
 }
 
