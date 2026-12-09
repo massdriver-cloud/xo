@@ -1,23 +1,13 @@
 package cmd
 
 import (
-	"encoding/json"
-	"fmt"
-	"io"
-	"os"
-	"path/filepath"
-	"strings"
-	"xo/src/bundle"
-	"xo/src/resource"
-	"xo/src/telemetry"
+	"xo/internal/commands/resource"
+	"xo/internal/telemetry"
 
 	"github.com/massdriver-cloud/massdriver-sdk-go/massdriver/provisioning"
-	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/otel"
 )
-
-const bundleDir = "/massdriver/bundle"
 
 var resourceCmd = &cobra.Command{
 	Use:     "resource",
@@ -98,16 +88,15 @@ func runResourcePublish(cmd *cobra.Command, args []string) error {
 	telemetry.SetSpanAttributes(span)
 	defer span.End()
 
-	resourceFilePath, err := cmd.Flags().GetString("file")
-	if err != nil {
+	var opts resource.PublishOptions
+	var err error
+	if opts.File, err = cmd.Flags().GetString("file"); err != nil {
 		return telemetry.LogError(span, err, "unable to read file flag")
 	}
-	field, err := cmd.Flags().GetString("field")
-	if err != nil {
+	if opts.Field, err = cmd.Flags().GetString("field"); err != nil {
 		return telemetry.LogError(span, err, "unable to read field flag")
 	}
-	resourceName, err := cmd.Flags().GetString("name")
-	if err != nil {
+	if opts.Name, err = cmd.Flags().GetString("name"); err != nil {
 		return telemetry.LogError(span, err, "unable to read name flag")
 	}
 	cmd.SilenceUsage = true
@@ -116,35 +105,11 @@ func runResourcePublish(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return telemetry.LogError(span, err, "an error occurred while initializing Massdriver client")
 	}
+	opts.InstanceID = provClient.Config().InstanceID
 
-	var resourceFile *os.File
-	if resourceFilePath == "-" {
-		resourceFile = os.Stdin
-	} else {
-		resourceFile, err = os.Open(resourceFilePath)
-		if err != nil {
-			return telemetry.LogError(span, err, "unable to open resource file")
-		}
-		defer resourceFile.Close()
-	}
-	resourceBytes, err := io.ReadAll(resourceFile)
-	if err != nil {
-		return telemetry.LogError(span, err, "unable to read resource file")
-	}
-
-	resourceMap := make(map[string]any)
-	unmarshalErr := json.Unmarshal(resourceBytes, &resourceMap)
-	if unmarshalErr != nil {
-		return telemetry.LogError(span, unmarshalErr, "unable to unmarshal resource bytes")
-	}
-
-	log.Info().Msg("Publishing resource...")
-	err = resource.Publish(ctx, provClient.Resources, resourceMap, field, resourceName)
-	if err != nil {
+	if err := resource.RunPublish(ctx, provClient.Resources, opts); err != nil {
 		return telemetry.LogError(span, err, "an error occurred while publishing resource")
 	}
-	log.Info().Msgf("Resource \"%s.%s\" published", provClient.Config().InstanceID, field)
-
 	return nil
 }
 
@@ -152,12 +117,13 @@ func runResourceDelete(cmd *cobra.Command, args []string) error {
 	ctx, span := otel.Tracer("xo").Start(telemetry.GetContextWithTraceParentFromEnv(), "runResourceDelete")
 	telemetry.SetSpanAttributes(span)
 	defer span.End()
-	id, err := cmd.Flags().GetString("id")
-	if err != nil {
+
+	var opts resource.DeleteOptions
+	var err error
+	if opts.ID, err = cmd.Flags().GetString("id"); err != nil {
 		return telemetry.LogError(span, err, "unable to read id flag")
 	}
-	field, err := cmd.Flags().GetString("field")
-	if err != nil {
+	if opts.Field, err = cmd.Flags().GetString("field"); err != nil {
 		return telemetry.LogError(span, err, "unable to read field flag")
 	}
 	cmd.SilenceUsage = true
@@ -166,44 +132,12 @@ func runResourceDelete(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return telemetry.LogError(span, err, "an error occurred while initializing Massdriver client")
 	}
+	opts.InstanceID = provClient.Config().InstanceID
 
-	if id == "" {
-		instanceId := provClient.Config().InstanceID
-		// TODO: This can be removed once self-hosted users are updated
-		if instanceId == "" {
-			packageName := os.Getenv("MASSDRIVER_PACKAGE_NAME")
-			if packageName == "" {
-				missingErr := fmt.Errorf("id field not set and both MASSDRIVER_INSTANCE_ID and MASSDRIVER_PACKAGE_NAME environment variables are not set")
-				return telemetry.LogError(span, missingErr, "an error occurred while deleting resource")
-			}
-			instanceId = packageName[:strings.LastIndex(packageName, "-")]
-		}
-		id = instanceId + "." + field
-	}
-
-	log.Info().Msg("Deleting resource...")
-	err = resource.Delete(ctx, provClient.Resources, id)
-	if err != nil {
+	if err := resource.RunDelete(ctx, provClient.Resources, opts); err != nil {
 		return telemetry.LogError(span, err, "an error occurred while deleting resource")
 	}
-	log.Info().Msgf("Resource \"%s\" deleted", id)
-
 	return nil
-}
-
-// resolveStep parses massdriver.yaml and returns the bundle, the current step
-// path and the step's directory, where its jq template files live.
-func resolveStep(provConfig provisioning.Config) (bundle.Bundle, string, string, error) {
-	stepPath := provConfig.StepPath
-	if stepPath == "" {
-		return bundle.Bundle{}, "", "", fmt.Errorf("MASSDRIVER_STEP_PATH is not set")
-	}
-
-	bun, err := bundle.ParseBundle(filepath.Join(bundleDir, "massdriver.yaml"))
-	if err != nil {
-		return bundle.Bundle{}, "", "", fmt.Errorf("unable to parse massdriver.yaml: %w", err)
-	}
-	return bun, stepPath, filepath.Join(bundleDir, stepPath), nil
 }
 
 func runResourceProvision(cmd *cobra.Command, args []string) error {
@@ -211,52 +145,29 @@ func runResourceProvision(cmd *cobra.Command, args []string) error {
 	telemetry.SetSpanAttributes(span)
 	defer span.End()
 
-	outputsPath, err := cmd.Flags().GetString("outputs")
-	if err != nil {
+	var opts resource.ProvisionOptions
+	var err error
+	if opts.Outputs, err = cmd.Flags().GetString("outputs"); err != nil {
 		return telemetry.LogError(span, err, "unable to read outputs flag")
 	}
-	nameFormat, err := cmd.Flags().GetString("name")
-	if err != nil {
+	if opts.NameFormat, err = cmd.Flags().GetString("name"); err != nil {
 		return telemetry.LogError(span, err, "unable to read name flag")
 	}
+	opts.Params, _ = cmd.Flags().GetString("params")
+	opts.Connections, _ = cmd.Flags().GetString("connections")
+	opts.Envs, _ = cmd.Flags().GetString("envs")
+	opts.Secrets, _ = cmd.Flags().GetString("secrets")
 	cmd.SilenceUsage = true
 
 	provClient, err := provisioning.NewClient()
 	if err != nil {
 		return telemetry.LogError(span, err, "an error occurred while initializing Massdriver client")
 	}
-	provConfig := provClient.Config()
+	opts.StepOptions = stepOptions(provClient.Config())
 
-	bun, stepPath, templateDir, err := resolveStep(provConfig)
-	if err != nil {
+	if err := resource.RunProvision(ctx, provClient.Resources, opts); err != nil {
 		return telemetry.LogError(span, err, "an error occurred while provisioning resources")
 	}
-	log.Info().Msgf(`Provisioning resources for instance "%s"...`, provConfig.InstanceID)
-
-	inputs := map[string]any{}
-	for _, key := range []string{"params", "connections", "envs", "secrets"} {
-		path, _ := cmd.Flags().GetString(key)
-		if inputs[key], err = readJSONObject(path); err != nil {
-			return telemetry.LogError(span, err, fmt.Sprintf("unable to read %s", key))
-		}
-	}
-	if inputs["outputs"], err = readJSON(outputsPath); err != nil {
-		return telemetry.LogError(span, err, "unable to read outputs")
-	}
-
-	result, err := resource.Provision(ctx, provClient.Resources, resource.ProvisionInput{
-		InstanceID:  provConfig.InstanceID,
-		Bundle:      bun,
-		StepPath:    stepPath,
-		TemplateDir: templateDir,
-		Inputs:      inputs,
-		NameFormat:  nameFormat,
-	})
-	if err != nil {
-		return telemetry.LogError(span, err, "an error occurred while provisioning resources")
-	}
-	log.Info().Msgf("Resource provision complete: %d published, %d deleted", len(result.Published), len(result.Deleted))
-
 	return nil
 }
 
@@ -270,62 +181,13 @@ func runResourceDecommission(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return telemetry.LogError(span, err, "an error occurred while initializing Massdriver client")
 	}
-	provConfig := provClient.Config()
 
-	bun, stepPath, templateDir, err := resolveStep(provConfig)
-	if err != nil {
+	if err := resource.RunDecommission(ctx, provClient.Resources, stepOptions(provClient.Config())); err != nil {
 		return telemetry.LogError(span, err, "an error occurred while decommissioning resources")
 	}
-	log.Info().Msgf(`Decommissioning resources for instance "%s"...`, provConfig.InstanceID)
-
-	result, err := resource.Decommission(ctx, provClient.Resources, resource.DecommissionInput{
-		InstanceID:  provConfig.InstanceID,
-		Bundle:      bun,
-		StepPath:    stepPath,
-		TemplateDir: templateDir,
-	})
-	if err != nil {
-		return telemetry.LogError(span, err, "an error occurred while decommissioning resources")
-	}
-	log.Info().Msgf("Resource decommission complete: %d deleted", len(result.Deleted))
-
 	return nil
 }
 
-// readJSON reads any JSON value from path ('-' for stdin). Outputs use this
-// because their shape is dynamic.
-func readJSON(path string) (any, error) {
-	var data []byte
-	var err error
-	if path == "-" {
-		data, err = io.ReadAll(os.Stdin)
-	} else {
-		data, err = os.ReadFile(path)
-	}
-	if err != nil {
-		return nil, err
-	}
-	var v any
-	if err := json.Unmarshal(data, &v); err != nil {
-		return nil, fmt.Errorf("%s is not valid JSON: %w", path, err)
-	}
-	return v, nil
-}
-
-// readJSONObject reads a JSON object from path. The platform-provided inputs
-// (params, connections, envs, secrets) are always objects.
-func readJSONObject(path string) (map[string]any, error) {
-	v, err := readJSON(path)
-	if err != nil {
-		return nil, err
-	}
-	if v == nil {
-		// null was previously accepted as an empty object; keep that behavior.
-		return map[string]any{}, nil
-	}
-	obj, ok := v.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("%s must contain a JSON object", path)
-	}
-	return obj, nil
+func stepOptions(c provisioning.Config) resource.StepOptions {
+	return resource.StepOptions{InstanceID: c.InstanceID, StepPath: c.StepPath, BundleDir: resource.BundleDir}
 }

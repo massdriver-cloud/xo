@@ -1,11 +1,9 @@
 package cmd
 
 import (
-	"xo/src/massdriver"
-	tf "xo/src/provisioners/terraform"
-	"xo/src/telemetry"
+	"xo/internal/commands/provisioner"
+	"xo/internal/telemetry"
 
-	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/otel"
 )
@@ -56,16 +54,8 @@ func runProvisionerTerraformBackendHTTP(cmd *cobra.Command, args []string) error
 	output, _ := cmd.Flags().GetString("output")
 	step, _ := cmd.Flags().GetString("step")
 
-	spec, specErr := massdriver.GetSpecification()
-	if specErr != nil {
-		return telemetry.LogError(span, specErr, "an error occurred while extracting Massdriver specification")
-	}
-
-	log.Info().Msg("Checking for an existing terraform backend configuration...")
-
-	generateErr := tf.GenerateBackendHTTPFile(ctx, output, spec, step)
-	if generateErr != nil {
-		return telemetry.LogError(span, generateErr, "an error occurred while generating terraform backend file")
+	if err := provisioner.RunTerraformBackendHTTP(ctx, output, step); err != nil {
+		return telemetry.LogError(span, err, "an error occurred while generating terraform backend file")
 	}
 	return nil
 }
