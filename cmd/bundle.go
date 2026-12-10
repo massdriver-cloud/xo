@@ -2,15 +2,13 @@ package cmd
 
 import (
 	"fmt"
-	"xo/src/bundle"
-	"xo/src/telemetry"
+	"xo/internal/commands/bundle"
+	"xo/internal/telemetry"
 
 	"github.com/massdriver-cloud/massdriver-sdk-go/massdriver"
-	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"go.opentelemetry.io/otel"
-	"oras.land/oras-go/v2/content/file"
 )
 
 var bundleCmd = &cobra.Command{
@@ -55,24 +53,13 @@ func runBundlePull(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("error initializing massdriver client: %w", err)
 	}
 
-	repo, repoErr := mdClient.OciRepos.Target(bundleName)
-	if repoErr != nil {
-		return telemetry.LogError(span, repoErr, "an error occurred while getting bundle repository")
+	opts := bundle.PullOptions{
+		Name:    bundleName,
+		Version: bundleVersion,
+		Dir:     "bundle",
 	}
-
-	fileStore, fileErr := file.New("bundle")
-	if fileErr != nil {
-		return telemetry.LogError(span, fileErr, "an error occurred while creating file store")
+	if err := bundle.RunPull(ctx, mdClient.OciRepos, opts); err != nil {
+		return telemetry.LogError(span, err, "an error occurred while pulling bundle")
 	}
-	defer fileStore.Close()
-
-	log.Info().Msgf("pulling bundle %s:%s...", bundleName, bundleVersion)
-	desc, pullErr := bundle.Pull(ctx, repo, fileStore, bundleVersion)
-	if pullErr != nil {
-		return telemetry.LogError(span, pullErr, "an error occurred while pulling bundle")
-	}
-	log.Info().Msg("bundle pulled")
-	log.Debug().Msg("bundle digest: " + desc.Digest.String())
-
 	return nil
 }

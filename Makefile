@@ -1,7 +1,7 @@
 .PHONY: test
 test:
 	go test ./cmd --cover
-	go test ./src/... --cover
+	go test ./internal/... --cover
 
 .PHONY: docker.build
 docker.build:
@@ -12,7 +12,3 @@ hack.build-to-massdriver:
 
 local.build-to-m1:
 	GOOS=darwin GOARCH=arm64 go build
-
-.PHONY: generate
-generate:
-	cd src/api && go generate

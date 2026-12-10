@@ -3,12 +3,11 @@ package cmd
 import (
 	"fmt"
 	"os"
-	"xo/src/deployment"
-	"xo/src/telemetry"
+	"xo/internal/commands/deployment"
+	"xo/internal/telemetry"
 
 	"github.com/massdriver-cloud/massdriver-sdk-go/massdriver/provisioning"
 	"github.com/massdriver-cloud/massdriver-sdk-go/massdriver/provisioning/deployments"
-	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/otel"
 )
@@ -60,9 +59,9 @@ func RunDeploymentStatus(cmd *cobra.Command, args []string) error {
 	telemetry.SetSpanAttributes(span)
 	defer span.End()
 
-	deploymentID, getErr := cmd.Flags().GetString("id")
-	if getErr != nil {
-		return telemetry.LogError(span, getErr, "unable to read id flag")
+	deploymentID, err := cmd.Flags().GetString("id")
+	if err != nil {
+		return telemetry.LogError(span, err, "unable to read id flag")
 	}
 	if deploymentID == "" {
 		missingErr := fmt.Errorf("deployment ID not set and MASSDRIVER_DEPLOYMENT_ID environment variable is not set")
@@ -81,17 +80,12 @@ func RunDeploymentStatus(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("unknown deployment status: %s", cmd.Name())
 	}
 
-	log.Info().Msgf("sending deployment status: %s", status)
 	provClient, err := provisioning.NewClient()
 	if err != nil {
 		return telemetry.LogError(span, err, "an error occurred while initializing Massdriver client")
 	}
-
-	updateErr := deployment.UpdateDeploymentStatus(ctx, provClient.Deployments, deploymentID, status)
-	if updateErr != nil {
-		return telemetry.LogError(span, updateErr, "an error occurred while reporting deployment status")
+	if err := deployment.RunStatus(ctx, provClient.Deployments, deploymentID, status); err != nil {
+		return telemetry.LogError(span, err, "an error occurred while reporting deployment status")
 	}
-
-	log.Info().Msgf("deployment status event sent: %s", status)
 	return nil
 }

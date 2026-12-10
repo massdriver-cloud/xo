@@ -4,8 +4,8 @@ import (
 	"os"
 	"time"
 
-	"xo/src/commands/attestation"
-	"xo/src/telemetry"
+	"xo/internal/commands/attestation"
+	"xo/internal/telemetry"
 
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/otel"
