@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"log"
 	"os"
 	"xo/cmd"
@@ -10,6 +11,10 @@ import (
 )
 
 func main() {
+	os.Exit(run())
+}
+
+func run() int {
 	// Setup Tracing
 	if os.Getenv("HONEYCOMB_API_KEY") != "" {
 		bsp := honeycomb.NewBaggageSpanProcessor()
@@ -27,6 +32,11 @@ func main() {
 	// Run application
 	err := cmd.Execute()
 	if err != nil {
-		os.Exit(1)
+		var coded interface{ ExitCode() int }
+		if errors.As(err, &coded) {
+			return coded.ExitCode()
+		}
+		return 1
 	}
+	return 0
 }

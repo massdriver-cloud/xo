@@ -63,3 +63,16 @@ xo deployment provision fail
 ```bash
 xo deployment decommission fail
 ```
+
+### Reading and Writing the Stash
+
+Reads and writes stash entries for the running deployment. `--scope instance` (the default) uses the deployment's instance, and `--scope deployment` uses the deployment itself.
+
+```bash
+xo stash set ansible/hosts '{"all": ["10.0.0.1"]}' --format json
+xo stash get ansible/hosts | jq '.all'
+xo stash list --scope deployment
+xo stash delete ansible/hosts
+```
+
+`xo stash get` prints the value alone. It exits with code 2 when the key is not set or has expired, and 1 on any other error. `xo stash set` reads the value from stdin when it is `-`.
