@@ -11,6 +11,10 @@ import (
 )
 
 func main() {
+	os.Exit(run())
+}
+
+func run() int {
 	// Setup Tracing
 	if os.Getenv("HONEYCOMB_API_KEY") != "" {
 		bsp := honeycomb.NewBaggageSpanProcessor()
@@ -30,8 +34,9 @@ func main() {
 	if err != nil {
 		var coded interface{ ExitCode() int }
 		if errors.As(err, &coded) {
-			os.Exit(coded.ExitCode())
+			return coded.ExitCode()
 		}
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
