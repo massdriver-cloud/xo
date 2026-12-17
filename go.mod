@@ -4,7 +4,7 @@ go 1.26.2
 
 require (
 	github.com/gowebpki/jcs v1.0.2
-	github.com/hashicorp/hcl/v2 v2.25.0
+	github.com/hashicorp/hcl/v2 v2.26.0
 	github.com/honeycombio/honeycomb-opentelemetry-go v0.11.0
 	github.com/honeycombio/otel-config-go v1.17.0
 	github.com/itchyny/gojq v0.12.20
