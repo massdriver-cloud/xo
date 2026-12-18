@@ -7,7 +7,7 @@ require (
 	github.com/hashicorp/hcl/v2 v2.25.0
 	github.com/honeycombio/honeycomb-opentelemetry-go v0.11.0
 	github.com/honeycombio/otel-config-go v1.17.0
-	github.com/itchyny/gojq v0.12.20
+	github.com/itchyny/gojq v0.12.21
 	github.com/kelseyhightower/envconfig v1.4.0
 	github.com/massdriver-cloud/massdriver-sdk-go v0.8.0
 	github.com/massdriver-cloud/terraform-config-inspect v0.0.2
